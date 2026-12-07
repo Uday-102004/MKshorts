@@ -230,9 +230,13 @@ export async function downloadYouTubeVideo(
 
       const lower = stderr.toLowerCase();
       if (lower.includes('sign in') || lower.includes('bot') || lower.includes('cookies')) {
+        const isCloudRuntime =
+          process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
         reject(
           new Error(
-            'YouTube requires sign-in/verification for this URL. Set YTDLP_COOKIES_FROM_BROWSER=chrome (or edge/firefox) or YTDLP_COOKIES_FILE in .env for authorized access, or upload an MP4/MOV/WEBM file directly.'
+            isCloudRuntime
+              ? 'YouTube blocked automated server access for this URL with sign-in/bot verification. Please switch to "Upload Video" and upload an MP4, MOV, or WEBM file directly.'
+              : 'YouTube requires sign-in/verification for this URL. Set YTDLP_COOKIES_FROM_BROWSER=chrome (or edge/firefox) or YTDLP_COOKIES_FILE in .env for authorized access, or upload an MP4/MOV/WEBM file directly.'
           )
         );
         return;

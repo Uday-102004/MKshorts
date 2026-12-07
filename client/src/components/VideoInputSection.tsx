@@ -223,24 +223,38 @@ export const VideoInputSection: React.FC<VideoInputSectionProps> = ({
           )}
 
           {youtubeMeta && (
-            <div className="flex items-center gap-4 rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3.5">
-              {youtubeMeta.thumbnailUrl && (
-                <img
-                  src={youtubeMeta.thumbnailUrl}
-                  alt={youtubeMeta.title}
-                  className="h-14 w-24 shrink-0 rounded-lg object-cover ring-1 ring-white/10"
-                />
-              )}
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-400">
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  Valid YouTube Video
-                </div>
-                <p className="truncate text-sm font-semibold text-white">{youtubeMeta.title}</p>
-                {youtubeMeta.authorName && (
-                  <p className="truncate text-xs text-slate-400">{youtubeMeta.authorName}</p>
+            <div className="space-y-2.5 rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3.5">
+              <div className="flex items-center gap-4">
+                {youtubeMeta.thumbnailUrl && (
+                  <img
+                    src={youtubeMeta.thumbnailUrl}
+                    alt={youtubeMeta.title}
+                    className="h-14 w-24 shrink-0 rounded-lg object-cover ring-1 ring-white/10"
+                  />
                 )}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-400">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Valid YouTube Video
+                  </div>
+                  <p className="truncate text-sm font-semibold text-white">{youtubeMeta.title}</p>
+                  {youtubeMeta.authorName && (
+                    <p className="truncate text-xs text-slate-400">{youtubeMeta.authorName}</p>
+                  )}
+                </div>
               </div>
+              <p className="text-xs text-slate-400">
+                Note: Cloud servers may be blocked by YouTube bot verification on some videos. If processing fails,{' '}
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => onInputMethodChange('upload')}
+                  className="font-medium text-violet-300 underline underline-offset-2 hover:text-violet-200 disabled:opacity-50"
+                >
+                  switch to Upload Video
+                </button>{' '}
+                to upload an MP4/MOV/WEBM file directly.
+              </p>
             </div>
           )}
         </div>

@@ -145,6 +145,25 @@ export function uploadVideoWithProgress(
     };
 
     xhr.onload = () => {
+      if (xhr.status === 413) {
+        try {
+          const body = JSON.parse(xhr.responseText || '{}') as { error?: string };
+          reject(
+            new Error(
+              body.error ||
+                'Video file is too large for this server upload limit. Try a smaller/compressed MP4 file.'
+            )
+          );
+        } catch {
+          reject(
+            new Error(
+              'Video file exceeds the hosting upload payload limit (HTTP 413). Try a smaller or compressed MP4 file.'
+            )
+          );
+        }
+        return;
+      }
+
       try {
         const body = JSON.parse(xhr.responseText || '{}') as {
           uploadId?: string;

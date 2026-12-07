@@ -245,6 +245,12 @@ export function App() {
                 setActiveJob(null);
                 setSubmitError(null);
               }}
+              onSwitchToUpload={() => {
+                setActiveJob(null);
+                setSubmitError(null);
+                setInputMethod('upload');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
             />
           )}
 
