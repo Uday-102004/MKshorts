@@ -4,11 +4,16 @@ import { v4 as uuidv4 } from 'uuid';
 import { config } from '../config.js';
 import {
   getJobDir,
+  getJobRenderContext,
+  getJobState,
   registerShortFile,
+  setJobRenderContext,
   updateJobState,
+  type ShortRenderContext,
 } from '../jobs/jobStore.js';
 import type {
   CaptionCue,
+  CaptionStyle,
   GenerateJobRequest,
   GeneratedShort,
   TranscriptWord,
@@ -25,7 +30,11 @@ import {
   enrichCaptionsBatch,
   selectHighlightsWithGemini,
 } from './geminiService.js';
-import { splitTranscriptIntoCues, writeAssSubtitleFile } from './subtitleService.js';
+import {
+  normalizeHexColor,
+  splitTranscriptIntoCues,
+  writeAssSubtitleFile,
+} from './subtitleService.js';
 import { transcribeAudioChunks } from './transcriptionService.js';
 import { downloadYouTubeVideo } from './youtubeService.js';
 
@@ -180,38 +189,47 @@ export async function runShortsPipeline(
       }
     }
 
-    const targetRes = computeTargetResolution(probe.width, probe.height, req.quality);
+    const targetRes = computeTargetResolution(
+      probe.width,
+      probe.height,
+      req.quality,
+      req.frameAspect
+    );
     const sourceResLabel = `${probe.width}×${probe.height}`;
     const captionsEnabled = req.captionStyle !== 'none';
+    const captionColor = normalizeHexColor(req.captionColor, '#FFE600');
+    const captionYPercent = Math.min(88, Math.max(12, Math.round(req.captionYPercent || 80)));
 
     // Stage 5: Batch-prepare captions & emojis in 1 fast step
+    // Always compute cues so post-generation caption toggling/repositioning works even if started with 'none'
     let cuesByClip = new Map<number, CaptionCue[]>();
     let effectiveLanguageCode = transcript.detectedLanguageCode;
-    let effectiveLanguageName = 'None';
+    let effectiveLanguageName = transcript.detectedLanguageName;
 
-    if (captionsEnabled) {
-      updateJobState(jobId, {
-        stage:
-          req.captionLanguage !== 'original' &&
-          req.captionLanguage !== transcript.detectedLanguageCode
-            ? 'translating'
-            : 'reframing',
-        stageLabel: 'Preparing synchronized captions',
-        progress: 56,
-        message: `Synchronizing captions across ${highlights.length} Shorts...`,
-      });
+    updateJobState(jobId, {
+      stage:
+        captionsEnabled &&
+        req.captionLanguage !== 'original' &&
+        req.captionLanguage !== transcript.detectedLanguageCode
+          ? 'translating'
+          : 'reframing',
+      stageLabel: captionsEnabled ? 'Preparing synchronized captions' : 'Preparing clip metadata',
+      progress: 56,
+      message: `Synchronizing transcript across ${highlights.length} Shorts...`,
+    });
 
-      const baseClipCues = highlights.map((clip) => {
-        const clipSegmentText = transcript.segments
-          .filter((s) => s.end > clip.start && s.start < clip.end)
-          .map((s) => s.text)
-          .join(' ');
-        return {
-          clipIndex: clip.index,
-          cues: splitTranscriptIntoCues(allWords, clipSegmentText, clip.start, clip.end),
-        };
-      });
+    const baseClipCues = highlights.map((clip) => {
+      const clipSegmentText = transcript.segments
+        .filter((s) => s.end > clip.start && s.start < clip.end)
+        .map((s) => s.text)
+        .join(' ');
+      return {
+        clipIndex: clip.index,
+        cues: splitTranscriptIntoCues(allWords, clipSegmentText, clip.start, clip.end),
+      };
+    });
 
+    if (captionsEnabled || req.captionLanguage !== 'original') {
       const enriched = await enrichCaptionsBatch({
         clipCues: baseClipCues,
         spokenLanguageCode: transcript.detectedLanguageCode,
@@ -222,6 +240,10 @@ export async function runShortsPipeline(
       cuesByClip = enriched.updatedByClip;
       effectiveLanguageCode = enriched.effectiveLanguageCode;
       effectiveLanguageName = enriched.effectiveLanguageName;
+    } else {
+      for (const item of baseClipCues) {
+        cuesByClip.set(item.clipIndex, item.cues);
+      }
     }
 
     // Stage 6: Fast parallel midpoint frame extraction + batched Vision focal-point detection
@@ -265,6 +287,8 @@ export async function runShortsPipeline(
             languageCode: effectiveLanguageCode,
             playResX: targetRes.width,
             playResY: targetRes.height,
+            captionColor,
+            captionYPercent,
           });
           assPaths.set(clip.index, assPath);
         }
@@ -275,6 +299,7 @@ export async function runShortsPipeline(
     const renderConcurrency = targetRes.height > 1080 ? 2 : 3;
     const generatedShorts: GeneratedShort[] = [];
     const clipFractions = new Map<number, number>();
+    const shortRenderContexts = new Map<string, ShortRenderContext>();
 
     const emitRenderProgress = () => {
       let totalFrac = 0;
@@ -345,15 +370,28 @@ export async function runShortsPipeline(
         height: renderedProbe.height,
         resolutionLabel: targetRes.label,
         sourceResolution: sourceResLabel,
+        frameAspect: req.frameAspect,
         hasCaptions,
         spokenLanguage: transcript.detectedLanguageName,
         captionLanguage: hasCaptions ? effectiveLanguageName : 'None',
         captionStyle: req.captionStyle,
+        captionColor,
+        captionYPercent,
         fileSizeBytes: stat.size,
         previewUrl: `/api/jobs/${jobId}/shorts/${shortId}/preview`,
         downloadUrl: `/api/jobs/${jobId}/shorts/${shortId}/download`,
         transcriptSnippet,
       };
+
+      shortRenderContexts.set(shortId, {
+        shortId,
+        index: clip.index,
+        start: clip.start,
+        end: clip.end,
+        focalX,
+        cues,
+        outPath,
+      });
 
       generatedShorts.push(shortObj);
       const ordered = [...generatedShorts].sort((a, b) => a.index - b.index);
@@ -364,11 +402,24 @@ export async function runShortsPipeline(
       emitRenderProgress();
     });
 
-    // Clean up heavy intermediate work files while keeping final rendered Shorts
-    await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
-    if (req.inputMethod === 'upload' && uploadedFilePath) {
-      await fs.rm(uploadedFilePath, { force: true }).catch(() => {});
-    }
+    // Save render context so users can reposition/restyle captions after generation until TTL expires
+    setJobRenderContext(jobId, {
+      sourcePath,
+      uploadedFilePath: req.inputMethod === 'upload' ? uploadedFilePath : undefined,
+      sourceW: probe.width,
+      sourceH: probe.height,
+      hasAudio: probe.hasAudio,
+      frameAspect: req.frameAspect,
+      resolution: targetRes,
+      languageCode: effectiveLanguageCode,
+      languageName: effectiveLanguageName,
+      workDir,
+      shorts: shortRenderContexts,
+    });
+
+    // Clean up intermediate audio & frame thumbnails while keeping source video until job TTL expires
+    await fs.rm(path.join(workDir, 'audio'), { recursive: true, force: true }).catch(() => {});
+    await fs.rm(path.join(workDir, 'frames'), { recursive: true, force: true }).catch(() => {});
 
     updateJobState(jobId, {
       status: 'completed',
@@ -390,6 +441,92 @@ export async function runShortsPipeline(
 
     await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+export async function restyleShortClip(params: {
+  jobId: string;
+  shortId: string;
+  captionStyle: CaptionStyle;
+  captionColor: string;
+  captionYPercent: number;
+}): Promise<GeneratedShort> {
+  const { jobId, shortId, captionStyle } = params;
+  const ctx = getJobRenderContext(jobId);
+  const job = getJobState(jobId);
+
+  if (!ctx || !job) {
+    throw new Error('This Short can no longer be re-rendered because its session expired.');
+  }
+  const shortCtx = ctx.shorts.get(shortId);
+  if (!shortCtx) {
+    throw new Error('Short clip not found.');
+  }
+
+  const safeColor = normalizeHexColor(params.captionColor, '#FFE600');
+  const safeY = Math.min(88, Math.max(12, Math.round(params.captionYPercent)));
+  const captionsEnabled = captionStyle !== 'none' && shortCtx.cues.length > 0;
+
+  let assPath: string | undefined;
+  if (captionsEnabled) {
+    await fs.mkdir(ctx.workDir, { recursive: true });
+    assPath = path.join(ctx.workDir, `short_${shortCtx.index}_restyle_${Date.now()}.ass`);
+    await writeAssSubtitleFile({
+      outPath: assPath,
+      cues: shortCtx.cues,
+      style: captionStyle,
+      languageCode: ctx.languageCode,
+      playResX: ctx.resolution.width,
+      playResY: ctx.resolution.height,
+      captionColor: safeColor,
+      captionYPercent: safeY,
+    });
+  }
+
+  const tmpOutPath = `${shortCtx.outPath}.tmp.${Date.now()}.mp4`;
+  await renderShortClip({
+    sourcePath: ctx.sourcePath,
+    outPath: tmpOutPath,
+    assPath,
+    start: shortCtx.start,
+    end: shortCtx.end,
+    sourceW: ctx.sourceW,
+    sourceH: ctx.sourceH,
+    hasAudio: ctx.hasAudio,
+    focalX: shortCtx.focalX,
+    resolution: ctx.resolution,
+  });
+
+  await fs.rename(tmpOutPath, shortCtx.outPath);
+  if (assPath) {
+    await fs.rm(assPath, { force: true }).catch(() => {});
+  }
+
+  const stat = await fs.stat(shortCtx.outPath);
+  const cacheBust = Date.now();
+  let updatedShort: GeneratedShort | undefined;
+
+  const updatedShorts = job.shorts.map((s) => {
+    if (s.id !== shortId) return s;
+    updatedShort = {
+      ...s,
+      hasCaptions: captionsEnabled,
+      captionLanguage: captionsEnabled ? ctx.languageName : 'None',
+      captionStyle,
+      captionColor: safeColor,
+      captionYPercent: safeY,
+      fileSizeBytes: stat.size,
+      previewUrl: `/api/jobs/${jobId}/shorts/${shortId}/preview?v=${cacheBust}`,
+      downloadUrl: `/api/jobs/${jobId}/shorts/${shortId}/download?v=${cacheBust}`,
+    };
+    return updatedShort;
+  });
+
+  if (!updatedShort) {
+    throw new Error('Short metadata not found.');
+  }
+
+  updateJobState(jobId, { shorts: updatedShorts });
+  return updatedShort;
 }
 
 export function getPublicTempHint(): string {

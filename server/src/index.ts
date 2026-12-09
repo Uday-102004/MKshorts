@@ -14,7 +14,8 @@ import {
   startJobCleanupScheduler,
   subscribeToJob,
 } from './jobs/jobStore.js';
-import { runShortsPipeline } from './services/pipelineService.js';
+import { restyleShortClip, runShortsPipeline } from './services/pipelineService.js';
+import { normalizeHexColor } from './services/subtitleService.js';
 import { fetchYouTubeMetadata } from './services/youtubeService.js';
 import {
   AUTH_COOKIE_NAME,
@@ -28,6 +29,7 @@ import { isSmtpConfigured } from './services/emailService.js';
 import {
   SHORTS_COUNTS,
   type CaptionStyle,
+  type FrameAspectRatio,
   type GenerateJobRequest,
   type VideoQuality,
 } from './types.js';
@@ -76,15 +78,6 @@ function clearAuthCookie(req: Request, res: Response): void {
     secure: isHttpsRequest(req),
     path: '/',
   });
-}
-
-async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
-  const user = await getUserFromCookie(req.headers.cookie);
-  if (!user) {
-    res.status(401).json({ error: 'Authentication required. Please sign in.' });
-    return;
-  }
-  next();
 }
 
 // Track uploaded files in memory mapped by uploadId
@@ -191,7 +184,7 @@ app.post('/api/auth/reset-password', async (req: Request, res: Response) => {
   }
 });
 
-app.post('/api/youtube/validate', requireAuth, async (req: Request, res: Response) => {
+app.post('/api/youtube/validate', async (req: Request, res: Response) => {
   const url = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
   if (!url) {
     res.status(400).json({ error: 'Please paste a YouTube video URL.' });
@@ -209,7 +202,7 @@ app.post('/api/youtube/validate', requireAuth, async (req: Request, res: Respons
   }
 });
 
-app.post('/api/upload', requireAuth, upload.single('video'), (req: Request, res: Response) => {
+app.post('/api/upload', upload.single('video'), (req: Request, res: Response) => {
   if (!req.file) {
     res.status(400).json({ error: 'No video file was uploaded.' });
     return;
@@ -230,10 +223,21 @@ app.post('/api/upload', requireAuth, upload.single('video'), (req: Request, res:
 });
 
 const VALID_QUALITIES = new Set<VideoQuality>(['max', '4k', '1080p', '720p']);
-const VALID_STYLES = new Set<CaptionStyle>(['viral', 'clean', 'bold', 'minimal', 'none']);
+const VALID_ASPECTS = new Set<FrameAspectRatio>(['9:16', '4:5', '1:1', '4:3', '16:9']);
+const VALID_STYLES = new Set<CaptionStyle>([
+  'viral',
+  'clean',
+  'bold',
+  'minimal',
+  'neon',
+  'karaoke_box',
+  'outlined',
+  'typewriter',
+  'none',
+]);
 const VALID_COUNTS = new Set<number>(SHORTS_COUNTS);
 
-app.post('/api/jobs', requireAuth, (req: Request, res: Response) => {
+app.post('/api/jobs', (req: Request, res: Response) => {
   const body = req.body as Partial<GenerateJobRequest>;
   const inputMethod = body.inputMethod;
 
@@ -262,8 +266,18 @@ app.post('/api/jobs', requireAuth, (req: Request, res: Response) => {
   }
 
   const quality: VideoQuality = body.quality && VALID_QUALITIES.has(body.quality) ? body.quality : 'max';
+  const frameAspect: FrameAspectRatio =
+    body.frameAspect && VALID_ASPECTS.has(body.frameAspect) ? body.frameAspect : '4:5';
   const captionStyle: CaptionStyle =
     body.captionStyle && VALID_STYLES.has(body.captionStyle) ? body.captionStyle : 'viral';
+  const captionColor = normalizeHexColor(
+    typeof body.captionColor === 'string' ? body.captionColor : undefined,
+    '#FFE600'
+  );
+  const captionYPercent =
+    typeof body.captionYPercent === 'number' && Number.isFinite(body.captionYPercent)
+      ? Math.min(88, Math.max(12, Math.round(body.captionYPercent)))
+      : 80;
   const shortsCount =
     typeof body.shortsCount === 'number' && VALID_COUNTS.has(body.shortsCount)
       ? body.shortsCount
@@ -285,10 +299,13 @@ app.post('/api/jobs', requireAuth, (req: Request, res: Response) => {
     youtubeUrl: body.youtubeUrl?.trim(),
     uploadId: body.uploadId,
     quality,
+    frameAspect,
     spokenLanguage,
     captionLanguage,
     shortsCount,
     captionStyle,
+    captionColor,
+    captionYPercent,
   };
 
   void runShortsPipeline(
@@ -301,7 +318,7 @@ app.post('/api/jobs', requireAuth, (req: Request, res: Response) => {
   res.status(202).json({ jobId, job });
 });
 
-app.get('/api/jobs/:id', requireAuth, (req: Request, res: Response) => {
+app.get('/api/jobs/:id', (req: Request, res: Response) => {
   const jobId = String(req.params.id);
   const job = getJobState(jobId);
   if (!job) {
@@ -315,7 +332,7 @@ app.get('/api/jobs/:id', requireAuth, (req: Request, res: Response) => {
   res.json({ job });
 });
 
-app.get('/api/jobs/:id/events', requireAuth, (req: Request, res: Response) => {
+app.get('/api/jobs/:id/events', (req: Request, res: Response) => {
   const jobId = String(req.params.id);
   const job = getJobState(jobId);
   if (!job) {
@@ -370,7 +387,7 @@ function sanitizeFileName(name: string): string {
     .slice(0, 48);
 }
 
-app.get('/api/jobs/:id/shorts/:shortId/preview', requireAuth, async (req: Request, res: Response) => {
+app.get('/api/jobs/:id/shorts/:shortId/preview', async (req: Request, res: Response) => {
   const jobId = String(req.params.id);
   const shortId = String(req.params.shortId);
   const job = getJobState(jobId);
@@ -393,7 +410,7 @@ app.get('/api/jobs/:id/shorts/:shortId/preview', requireAuth, async (req: Reques
   res.sendFile(filePath, { headers: { 'Content-Type': 'video/mp4' } });
 });
 
-app.get('/api/jobs/:id/shorts/:shortId/download', requireAuth, async (req: Request, res: Response) => {
+app.get('/api/jobs/:id/shorts/:shortId/download', async (req: Request, res: Response) => {
   const jobId = String(req.params.id);
   const shortId = String(req.params.shortId);
   const job = getJobState(jobId);
@@ -421,7 +438,43 @@ app.get('/api/jobs/:id/shorts/:shortId/download', requireAuth, async (req: Reque
   res.download(filePath, downloadName);
 });
 
-app.get('/api/jobs/:id/download-all', requireAuth, async (req: Request, res: Response) => {
+app.post('/api/jobs/:id/shorts/:shortId/restyle', async (req: Request, res: Response) => {
+  const jobId = String(req.params.id);
+  const shortId = String(req.params.shortId);
+  const body = req.body as {
+    captionStyle?: CaptionStyle;
+    captionColor?: string;
+    captionYPercent?: number;
+  };
+
+  const captionStyle: CaptionStyle =
+    body.captionStyle && VALID_STYLES.has(body.captionStyle) ? body.captionStyle : 'viral';
+  const captionColor = normalizeHexColor(
+    typeof body.captionColor === 'string' ? body.captionColor : undefined,
+    '#FFE600'
+  );
+  const captionYPercent =
+    typeof body.captionYPercent === 'number' && Number.isFinite(body.captionYPercent)
+      ? Math.min(88, Math.max(12, Math.round(body.captionYPercent)))
+      : 80;
+
+  try {
+    const short = await restyleShortClip({
+      jobId,
+      shortId,
+      captionStyle,
+      captionColor,
+      captionYPercent,
+    });
+    res.json({ short, job: getJobState(jobId) });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Failed to update caption styling.',
+    });
+  }
+});
+
+app.get('/api/jobs/:id/download-all', async (req: Request, res: Response) => {
   const jobId = String(req.params.id);
   const job = getJobState(jobId);
 

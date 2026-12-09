@@ -18,8 +18,27 @@ function escapeAssText(text: string): string {
     .replace(/\r?\n/g, '\\N');
 }
 
+export function normalizeHexColor(raw?: string, fallback = '#FFE600'): string {
+  if (!raw) return fallback;
+  const cleaned = raw.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(cleaned)) {
+    return cleaned.toUpperCase();
+  }
+  return fallback;
+}
+
+/**
+ * Converts #RRGGBB into ASS color format &HAABBGGRR.
+ */
+function hexToAssColor(hex: string, alphaHex = '00'): string {
+  const normalized = normalizeHexColor(hex);
+  const r = normalized.slice(1, 3);
+  const g = normalized.slice(3, 5);
+  const b = normalized.slice(5, 7);
+  return `&H${alphaHex.toUpperCase()}${b}${g}${r}`;
+}
+
 function selectFontForLanguage(languageCode: string): string {
-  // Nirmala UI on Windows supports Devanagari, Telugu, Tamil, Kannada, Malayalam, plus fallback
   const indicCodes = new Set(['hi', 'te', 'ta', 'kn', 'ml']);
   if (indicCodes.has(languageCode)) {
     return 'Nirmala UI';
@@ -44,86 +63,210 @@ interface StyleSpec {
   alignment: number;
   marginV: number;
   uppercase: boolean;
+  highlightAssColor: string;
+  blurTag: string;
 }
 
-function getStyleSpec(style: CaptionStyle, playResX: number, playResY: number): StyleSpec {
+function computePlacement(
+  playResY: number,
+  captionYPercent: number,
+  fontSize: number
+): { alignment: number; marginV: number } {
+  const clampedY = Math.min(88, Math.max(12, Number.isFinite(captionYPercent) ? captionYPercent : 80));
+  if (clampedY <= 48) {
+    const rawMargin = Math.round(playResY * (clampedY / 100) - fontSize * 0.45);
+    return { alignment: 8, marginV: Math.max(24, rawMargin) };
+  }
+  const rawMargin = Math.round(playResY * ((100 - clampedY) / 100) - fontSize * 0.45);
+  return { alignment: 2, marginV: Math.max(24, rawMargin) };
+}
+
+function getStyleSpec(
+  style: CaptionStyle,
+  playResY: number,
+  captionColor: string,
+  captionYPercent: number
+): StyleSpec {
   const scale = playResY / 1920;
   const scaled = (px: number) => Math.max(18, Math.round(px * scale));
+  const safeHex = normalizeHexColor(captionColor, '#FFE600');
+  const chosenAss = hexToAssColor(safeHex, '00');
+  const viralActiveAss = safeHex === '#FFFFFF' ? '&H0000EAFF' : chosenAss;
 
   switch (style) {
-    case 'viral':
+    case 'viral': {
+      const fontSize = scaled(68);
+      const { alignment, marginV } = computePlacement(playResY, captionYPercent, fontSize);
       return {
-        fontSize: scaled(68),
+        fontSize,
         bold: -1,
         primaryColor: '&H00FFFFFF',
-        secondaryColor: '&H0000EAFF', // Vibrant gold/yellow highlight in ASS (&HAABBGGRR)
+        secondaryColor: viralActiveAss,
         outlineColor: '&H00000000',
         backColor: '&H90000000',
         borderStyle: 1,
         outline: Math.max(3, Math.round(6 * scale)),
         shadow: Math.max(2, Math.round(4 * scale)),
-        alignment: 2,
-        marginV: Math.round(playResY * 0.2),
+        alignment,
+        marginV,
         uppercase: false,
+        highlightAssColor: viralActiveAss,
+        blurTag: '',
       };
-    case 'bold':
+    }
+    case 'bold': {
+      const fontSize = scaled(74);
+      const { alignment, marginV } = computePlacement(playResY, captionYPercent, fontSize);
       return {
-        fontSize: scaled(74),
+        fontSize,
         bold: -1,
-        primaryColor: '&H0000F0FF',
+        primaryColor: chosenAss,
         secondaryColor: '&H00FFFFFF',
         outlineColor: '&H000D0812',
         backColor: '&HAA000000',
         borderStyle: 1,
         outline: Math.max(4, Math.round(7 * scale)),
         shadow: Math.max(2, Math.round(5 * scale)),
-        alignment: 5, // Center screen impact
-        marginV: Math.round(playResY * 0.14),
+        alignment,
+        marginV,
         uppercase: true,
+        highlightAssColor: chosenAss,
+        blurTag: '',
       };
-    case 'clean':
+    }
+    case 'clean': {
+      const fontSize = scaled(52);
+      const { alignment, marginV } = computePlacement(playResY, captionYPercent, fontSize);
       return {
-        fontSize: scaled(52),
+        fontSize,
         bold: 0,
-        primaryColor: '&H00FFFFFF',
-        secondaryColor: '&H00F5B8FF',
+        primaryColor: chosenAss,
+        secondaryColor: '&H00FFFFFF',
         outlineColor: '&H0012111A',
-        backColor: '&HB411121D', // Opaque dark box
+        backColor: '&HB411121D',
         borderStyle: 3,
         outline: Math.max(2, Math.round(10 * scale)),
         shadow: 0,
-        alignment: 2,
-        marginV: Math.round(playResY * 0.16),
+        alignment,
+        marginV,
         uppercase: false,
+        highlightAssColor: chosenAss,
+        blurTag: '',
       };
+    }
+    case 'neon': {
+      const fontSize = scaled(64);
+      const { alignment, marginV } = computePlacement(playResY, captionYPercent, fontSize);
+      return {
+        fontSize,
+        bold: -1,
+        primaryColor: '&H00FFFFFF',
+        secondaryColor: chosenAss,
+        outlineColor: hexToAssColor(safeHex, '25'),
+        backColor: hexToAssColor(safeHex, '80'),
+        borderStyle: 1,
+        outline: Math.max(4, Math.round(7 * scale)),
+        shadow: Math.max(2, Math.round(4 * scale)),
+        alignment,
+        marginV,
+        uppercase: true,
+        highlightAssColor: chosenAss,
+        blurTag: '{\\blur2}',
+      };
+    }
+    case 'karaoke_box': {
+      const fontSize = scaled(58);
+      const { alignment, marginV } = computePlacement(playResY, captionYPercent, fontSize);
+      return {
+        fontSize,
+        bold: -1,
+        primaryColor: '&H00FFFFFF',
+        secondaryColor: chosenAss,
+        outlineColor: '&H00101018',
+        backColor: '&HD8101018',
+        borderStyle: 3,
+        outline: Math.max(4, Math.round(12 * scale)),
+        shadow: 0,
+        alignment,
+        marginV,
+        uppercase: false,
+        highlightAssColor: viralActiveAss,
+        blurTag: '',
+      };
+    }
+    case 'outlined': {
+      const fontSize = scaled(70);
+      const { alignment, marginV } = computePlacement(playResY, captionYPercent, fontSize);
+      return {
+        fontSize,
+        bold: -1,
+        primaryColor: chosenAss,
+        secondaryColor: '&H00FFFFFF',
+        outlineColor: '&H00000000',
+        backColor: '&H00000000',
+        borderStyle: 1,
+        outline: Math.max(6, Math.round(10 * scale)),
+        shadow: Math.max(3, Math.round(5 * scale)),
+        alignment,
+        marginV,
+        uppercase: true,
+        highlightAssColor: chosenAss,
+        blurTag: '',
+      };
+    }
+    case 'typewriter': {
+      const fontSize = scaled(50);
+      const { alignment, marginV } = computePlacement(playResY, captionYPercent, fontSize);
+      return {
+        fontSize,
+        bold: -1,
+        primaryColor: chosenAss,
+        secondaryColor: '&H00FFFFFF',
+        outlineColor: '&H0008080D',
+        backColor: '&H80000000',
+        borderStyle: 1,
+        outline: Math.max(2, Math.round(4 * scale)),
+        shadow: Math.max(3, Math.round(6 * scale)),
+        alignment,
+        marginV,
+        uppercase: false,
+        highlightAssColor: chosenAss,
+        blurTag: '',
+      };
+    }
     case 'minimal':
     case 'none':
+    default: {
+      const fontSize = scaled(46);
+      const { alignment, marginV } = computePlacement(playResY, captionYPercent, fontSize);
       return {
-        fontSize: scaled(46),
+        fontSize,
         bold: 0,
-        primaryColor: '&H00F4F4F8',
-        secondaryColor: '&H00F4F4F8',
+        primaryColor: chosenAss,
+        secondaryColor: chosenAss,
         outlineColor: '&H0008080D',
         backColor: '&H55000000',
         borderStyle: 1,
         outline: Math.max(2, Math.round(3 * scale)),
         shadow: Math.max(1, Math.round(2 * scale)),
-        alignment: 2,
-        marginV: Math.round(playResY * 0.11),
+        alignment,
+        marginV,
         uppercase: false,
+        highlightAssColor: chosenAss,
+        blurTag: '',
       };
+    }
   }
 }
 
 function buildKaraokeOrWordHighlightLines(
   cue: CaptionCue,
   style: CaptionStyle,
-  uppercase: boolean
+  spec: StyleSpec
 ): string[] {
   const emojiSuffix = cue.emoji ? ` ${cue.emoji}` : '';
 
-  // For Viral style with word-level timestamps, generate per-word active highlight events
-  if (style === 'viral' && cue.words && cue.words.length > 1) {
+  if ((style === 'viral' || style === 'karaoke_box') && cue.words && cue.words.length > 1) {
     const words = cue.words;
     const events: string[] = [];
 
@@ -136,25 +279,28 @@ function buildKaraokeOrWordHighlightLines(
           : Math.max(wStart + 0.08, cue.end);
 
       const renderedTokens = words.map((w, idx) => {
-        const token = escapeAssText(uppercase ? w.word.toUpperCase() : w.word);
+        const token = escapeAssText(spec.uppercase ? w.word.toUpperCase() : w.word);
         if (idx === activeIdx) {
-          return `{\\c&H0038EEFF&\\fscx108\\fscy108}${token}{\\c&H00FFFFFF&\\fscx100\\fscy100}`;
+          return `{\\c${spec.highlightAssColor}&\\fscx108\\fscy108}${token}{\\c${spec.primaryColor}&\\fscx100\\fscy100}`;
         }
         return token;
       });
 
-      const line = `${renderedTokens.join(' ')}${emojiSuffix ? escapeAssText(emojiSuffix) : ''}`;
+      const line = `${spec.blurTag}${renderedTokens.join(' ')}${emojiSuffix ? escapeAssText(emojiSuffix) : ''}`;
       events.push(`Dialogue: 0,${formatAssTime(wStart)},${formatAssTime(wEnd)},Default,,0,0,0,,${line}`);
     }
 
     return events;
   }
 
-  const rawText = uppercase ? cue.text.toUpperCase() : cue.text;
+  const rawText = spec.uppercase ? cue.text.toUpperCase() : cue.text;
   const fullText = `${rawText}${emojiSuffix}`.trim();
-  const popTag = style === 'viral' || style === 'bold' ? '{\\fscx94\\fscy94\\t(0,90,\\fscx100\\fscy100)}' : '';
+  const popTag =
+    style === 'viral' || style === 'bold' || style === 'outlined' || style === 'neon'
+      ? '{\\fscx94\\fscy94\\t(0,90,\\fscx100\\fscy100)}'
+      : '';
   return [
-    `Dialogue: 0,${formatAssTime(cue.start)},${formatAssTime(cue.end)},Default,,0,0,0,,${popTag}${escapeAssText(fullText)}`,
+    `Dialogue: 0,${formatAssTime(cue.start)},${formatAssTime(cue.end)},Default,,0,0,0,,${spec.blurTag}${popTag}${escapeAssText(fullText)}`,
   ];
 }
 
@@ -165,10 +311,21 @@ export async function writeAssSubtitleFile(params: {
   languageCode: string;
   playResX: number;
   playResY: number;
+  captionColor?: string;
+  captionYPercent?: number;
 }): Promise<void> {
-  const { outPath, cues, style, languageCode, playResX, playResY } = params;
+  const {
+    outPath,
+    cues,
+    style,
+    languageCode,
+    playResX,
+    playResY,
+    captionColor = '#FFE600',
+    captionYPercent = 80,
+  } = params;
   const fontName = selectFontForLanguage(languageCode);
-  const spec = getStyleSpec(style, playResX, playResY);
+  const spec = getStyleSpec(style, playResY, captionColor, captionYPercent);
   const marginH = Math.max(36, Math.round(playResX * 0.08));
 
   const header = [
@@ -190,7 +347,7 @@ export async function writeAssSubtitleFile(params: {
   const dialogueLines: string[] = [];
   for (const cue of cues) {
     if (!cue.text.trim()) continue;
-    dialogueLines.push(...buildKaraokeOrWordHighlightLines(cue, style, spec.uppercase));
+    dialogueLines.push(...buildKaraokeOrWordHighlightLines(cue, style, spec));
   }
 
   await fs.writeFile(outPath, [...header, ...dialogueLines, ''].join('\n'), 'utf-8');

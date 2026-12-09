@@ -6,14 +6,23 @@ import {
   Film,
   Globe,
   Languages,
+  Maximize2,
+  MoveVertical,
+  Palette,
   Sparkles,
   Tv,
 } from 'lucide-react';
 import {
+  CAPTION_COLOR_PRESETS,
+  CAPTION_POSITION_PRESETS,
+  CAPTION_STYLES,
+  FRAME_ASPECT_OPTIONS,
+  getCaptionPreviewStyle,
+} from '../captionOptions';
+import {
   CAPTION_LANGUAGES,
   SHORTS_COUNTS,
   SPOKEN_LANGUAGES,
-  type CaptionStyle,
   type VideoQuality,
   type VideoSettings,
 } from '../types';
@@ -27,48 +36,10 @@ interface SettingsSectionProps {
 }
 
 const QUALITY_OPTIONS: Array<{ value: VideoQuality; label: string; hint: string }> = [
-  { value: 'max', label: 'Maximum Available Quality', hint: 'Highest native source resolution' },
-  { value: '4k', label: '4K (If Supported)', hint: 'Never artificially upscaled' },
-  { value: '1080p', label: '1080p', hint: 'Full HD vertical' },
+  { value: 'max', label: 'Maximum Available Quality', hint: 'Highest native resolution without upscaling' },
+  { value: '4k', label: '4K (If Supported)', hint: 'Up to 2160×3840 when source supports it' },
+  { value: '1080p', label: '1080p', hint: 'Full HD 9:16 vertical' },
   { value: '720p', label: '720p', hint: 'Fast HD export' },
-];
-
-const CAPTION_STYLES: Array<{
-  value: CaptionStyle;
-  label: string;
-  desc: string;
-  sampleClass: string;
-}> = [
-  {
-    value: 'viral',
-    label: 'Viral Shorts Style',
-    desc: 'Animated word highlight + emojis',
-    sampleClass: 'font-extrabold text-amber-300 drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]',
-  },
-  {
-    value: 'clean',
-    label: 'Clean Professional',
-    desc: 'Crisp dark pill subtitle bar',
-    sampleClass: 'rounded bg-black/75 px-2 py-0.5 font-medium text-white',
-  },
-  {
-    value: 'bold',
-    label: 'Bold Captions',
-    desc: 'High-impact uppercase center text',
-    sampleClass: 'font-black uppercase tracking-wide text-cyan-300',
-  },
-  {
-    value: 'minimal',
-    label: 'Minimal Captions',
-    desc: 'Subtle clean lower-third text',
-    sampleClass: 'font-normal text-slate-200',
-  },
-  {
-    value: 'none',
-    label: 'No Captions',
-    desc: 'Clean video with no caption box',
-    sampleClass: 'font-medium text-slate-400',
-  },
 ];
 
 export const SettingsSection: React.FC<SettingsSectionProps> = ({
@@ -90,13 +61,13 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
         <div>
           <h2 className="font-display text-lg font-semibold text-white">2. AI Video Settings</h2>
           <p className="text-sm text-slate-400">
-            Configure quality, languages, clip count, and caption styling.
+            Configure frame ratio inside 9:16 output, quality, languages, clip count, and caption styling.
           </p>
         </div>
 
         <div className="inline-flex items-center gap-2 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-3.5 py-1.5 text-xs font-medium text-indigo-200">
           <Clock className="h-3.5 w-3.5 text-indigo-400" />
-          Auto Duration: 30–45s per Short
+          Output Always 9:16 · 30–45s per Short
         </div>
       </div>
 
@@ -148,7 +119,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
             ))}
           </select>
           <p className="mt-2 text-xs text-slate-400">
-            Locked to English by default for fast, accurate recognition.
+            Choose the primary spoken language or Auto Detect.
           </p>
         </div>
 
@@ -172,13 +143,58 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
               ))}
             </select>
             <p className="mt-2 text-xs text-slate-400">
-              Exact English word-synced captions by default.
+              Keep original speech or translate captions automatically.
             </p>
           </div>
         )}
       </div>
 
-      {/* D. Number of Shorts */}
+      {/* D. Video Frame Size (inside 9:16 vertical Shorts canvas) */}
+      <div className="mt-5 rounded-xl border border-white/10 bg-[#08080D]/80 p-4">
+        <div className="mb-3 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+          <span className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-300">
+            <Maximize2 className="h-3.5 w-3.5 text-violet-400" />
+            Inner Video Size (Inside 9:16 Frame)
+          </span>
+          <span className="text-xs text-slate-400">
+            Final video output is always 9:16 vertical with blurred background fill
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+          {FRAME_ASPECT_OPTIONS.map((opt) => {
+            const active = settings.frameAspect === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                disabled={isGenerating}
+                onClick={() => update('frameAspect', opt.value)}
+                className={`flex flex-col items-center rounded-xl border p-3 text-center transition-all ${
+                  active
+                    ? 'border-violet-400 bg-gradient-to-br from-violet-600/25 to-blue-600/25 text-white shadow-md shadow-violet-600/20'
+                    : 'border-white/10 bg-[#11121D] text-slate-300 hover:border-white/25 hover:text-white'
+                } disabled:opacity-60`}
+              >
+                {/* 9:16 outer preview container showing inner frame aspect */}
+                <div className="mb-2 flex h-10 w-6 items-center justify-center rounded border border-white/20 bg-black/60">
+                  <div
+                    className={`rounded-sm border ${
+                      active
+                        ? 'border-violet-300 bg-violet-400/35'
+                        : 'border-slate-400/60 bg-slate-500/25'
+                    } ${opt.boxClass}`}
+                  />
+                </div>
+                <span className="text-sm font-semibold">{opt.label}</span>
+                <span className="mt-0.5 text-[11px] text-slate-400">{opt.desc}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* E. Number of Shorts */}
       <div className="mt-5 rounded-xl border border-white/10 bg-[#08080D]/80 p-4">
         <div className="mb-3 flex items-center justify-between">
           <span className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-300">
@@ -219,14 +235,15 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
           </span>
           <span className="text-xs text-slate-400">
             {captionsEnabled
-              ? 'Word-synced with tasteful AI emojis'
+              ? '9 styles · editable & repositionable after generation too'
               : 'Clean video export without burned-in captions'}
           </span>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
           {CAPTION_STYLES.map((style) => {
             const active = settings.captionStyle === style.value;
+            const preview = getCaptionPreviewStyle(style.value, settings.captionColor);
             return (
               <button
                 key={style.value}
@@ -246,7 +263,9 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
                       No captions
                     </span>
                   ) : (
-                    <span className={style.sampleClass}>Wait for this 🔥</span>
+                    <span className={preview.className} style={preview.inlineStyle}>
+                      Wait for this 🔥
+                    </span>
                   )}
                 </div>
                 <span className="text-sm font-semibold text-white">{style.label}</span>
@@ -255,12 +274,81 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
             );
           })}
         </div>
+
+        {/* G. Caption Color & Default Placement */}
+        {captionsEnabled && (
+          <div className="mt-4 grid gap-4 border-t border-white/10 pt-4 sm:grid-cols-2">
+            {/* Caption Color */}
+            <div>
+              <span className="mb-2.5 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-300">
+                <Palette className="h-3.5 w-3.5 text-violet-400" />
+                Caption Color
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {CAPTION_COLOR_PRESETS.map((preset) => {
+                  const active = settings.captionColor.toUpperCase() === preset.hex;
+                  return (
+                    <button
+                      key={preset.hex}
+                      type="button"
+                      disabled={isGenerating}
+                      title={preset.name}
+                      onClick={() => update('captionColor', preset.hex)}
+                      className={`h-8 w-8 rounded-full border-2 transition-transform hover:scale-110 ${
+                        active ? 'scale-110 border-white ring-2 ring-violet-400' : 'border-white/20'
+                      } disabled:opacity-60`}
+                      style={{ backgroundColor: preset.hex }}
+                    />
+                  );
+                })}
+                <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-white/15 bg-[#11121D] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:border-white/30">
+                  <input
+                    type="color"
+                    disabled={isGenerating}
+                    value={settings.captionColor}
+                    onChange={(e) => update('captionColor', e.target.value.toUpperCase())}
+                    className="h-5 w-5 cursor-pointer rounded border-0 bg-transparent p-0"
+                  />
+                  <span>{settings.captionColor.toUpperCase()}</span>
+                </label>
+              </div>
+            </div>
+
+            {/* Default Caption Placement */}
+            <div>
+              <span className="mb-2.5 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-300">
+                <MoveVertical className="h-3.5 w-3.5 text-blue-400" />
+                Caption Position (Click Any Clip Later to Adjust)
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {CAPTION_POSITION_PRESETS.map((pos) => {
+                  const active = Math.abs(settings.captionYPercent - pos.yPercent) <= 5;
+                  return (
+                    <button
+                      key={pos.label}
+                      type="button"
+                      disabled={isGenerating}
+                      onClick={() => update('captionYPercent', pos.yPercent)}
+                      className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                        active
+                          ? 'border-violet-400 bg-violet-500/25 text-white'
+                          : 'border-white/10 bg-[#11121D] text-slate-300 hover:border-white/25 hover:text-white'
+                      } disabled:opacity-60`}
+                    >
+                      {pos.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Primary Generate CTA */}
       <div className="mt-6 flex flex-col items-center justify-between gap-4 border-t border-white/10 pt-6 sm:flex-row">
         <p className="text-xs text-slate-400">
-          AI handles transcription, highlight extraction, 9:16 subject framing, captions, and MP4 export automatically.
+          AI handles transcription, highlight extraction, {settings.frameAspect}-in-9:16 framing, captions, and MP4 export automatically.
         </p>
 
         <button

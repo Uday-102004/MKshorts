@@ -1,5 +1,7 @@
 import type {
   AuthUser,
+  CaptionStyle,
+  GeneratedShort,
   InputMethod,
   JobState,
   SystemCapabilities,
@@ -210,10 +212,13 @@ export async function createGenerationJob(params: {
       youtubeUrl: params.youtubeUrl,
       uploadId: params.uploadId,
       quality: params.settings.quality,
+      frameAspect: params.settings.frameAspect,
       spokenLanguage: params.settings.spokenLanguage,
       captionLanguage: params.settings.captionLanguage,
       shortsCount: params.settings.shortsCount,
       captionStyle: params.settings.captionStyle,
+      captionColor: params.settings.captionColor,
+      captionYPercent: params.settings.captionYPercent,
     }),
   });
 
@@ -223,6 +228,37 @@ export async function createGenerationJob(params: {
   }
 
   return { jobId: data.jobId, job: data.job };
+}
+
+export async function restyleGeneratedShort(params: {
+  jobId: string;
+  shortId: string;
+  captionStyle: CaptionStyle;
+  captionColor: string;
+  captionYPercent: number;
+}): Promise<{ short: GeneratedShort; job?: JobState }> {
+  const res = await fetch(
+    `/api/jobs/${encodeURIComponent(params.jobId)}/shorts/${encodeURIComponent(params.shortId)}/restyle`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        captionStyle: params.captionStyle,
+        captionColor: params.captionColor,
+        captionYPercent: params.captionYPercent,
+      }),
+    }
+  );
+  const data = (await res.json()) as {
+    short?: GeneratedShort;
+    job?: JobState;
+    error?: string;
+  };
+  if (!res.ok || !data.short) {
+    throw new Error(data.error || 'Failed to update Short caption settings.');
+  }
+  return { short: data.short, job: data.job };
 }
 
 export function subscribeToJobEvents(

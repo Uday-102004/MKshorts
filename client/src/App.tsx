@@ -1,19 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, Loader2, LogOut, Sparkles, User } from 'lucide-react';
+import { AlertCircle, Sparkles } from 'lucide-react';
 import {
   createGenerationJob,
-  fetchCurrentUser,
   fetchHealth,
-  logoutSession,
   subscribeToJobEvents,
 } from './api';
-import { AuthPage } from './components/AuthPage';
 import { ProcessingStatus } from './components/ProcessingStatus';
 import { SettingsSection } from './components/SettingsSection';
 import { ShortsGrid } from './components/ShortsGrid';
 import { VideoInputSection } from './components/VideoInputSection';
 import type {
-  AuthUser,
+  GeneratedShort,
   InputMethod,
   JobState,
   SystemCapabilities,
@@ -22,12 +19,10 @@ import type {
 } from './types';
 
 export function App() {
-  const [user, setUser] = useState<AuthUser | null>(null);
-  const [authChecking, setAuthChecking] = useState(true);
   const [capabilities, setCapabilities] = useState<SystemCapabilities | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
 
-  const [inputMethod, setInputMethod] = useState<InputMethod>('youtube');
+  const [inputMethod, setInputMethod] = useState<InputMethod>('upload');
   const [youtubeUrl, setYoutubeUrl] = useState('');
   const [youtubeMeta, setYoutubeMeta] = useState<YouTubeMetadata | null>(null);
   const [uploadState, setUploadState] = useState<{
@@ -38,10 +33,13 @@ export function App() {
 
   const [settings, setSettings] = useState<VideoSettings>({
     quality: 'max',
+    frameAspect: '4:5',
     spokenLanguage: 'en',
     captionLanguage: 'en',
     shortsCount: 5,
     captionStyle: 'viral',
+    captionColor: '#FFE600',
+    captionYPercent: 80,
   });
 
   const [activeJob, setActiveJob] = useState<JobState | null>(null);
@@ -49,34 +47,19 @@ export function App() {
   const unsubscribeRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    Promise.all([
-      fetchCurrentUser()
-        .then((res) => setUser(res.authenticated && res.user ? res.user : null))
-        .catch(() => setUser(null))
-        .finally(() => setAuthChecking(false)),
-      fetchHealth()
-        .then((caps) => {
-          setCapabilities(caps);
-          setHealthError(null);
-        })
-        .catch(() => {
-          setHealthError('Could not connect to the backend processing server.');
-        }),
-    ]);
+    fetchHealth()
+      .then((caps) => {
+        setCapabilities(caps);
+        setHealthError(null);
+      })
+      .catch(() => {
+        setHealthError('Could not connect to the backend processing server.');
+      });
 
     return () => {
       unsubscribeRef.current?.();
     };
   }, []);
-
-  const handleLogout = async () => {
-    unsubscribeRef.current?.();
-    unsubscribeRef.current = null;
-    await logoutSession();
-    setUser(null);
-    setActiveJob(null);
-    setSubmitError(null);
-  };
 
   const isProcessing = activeJob?.status === 'processing';
 
@@ -114,27 +97,22 @@ export function App() {
     }
   };
 
+  const handleShortUpdated = (updatedShort: GeneratedShort) => {
+    setActiveJob((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        shorts: prev.shorts.map((s) => (s.id === updatedShort.id ? updatedShort : s)),
+      };
+    });
+  };
+
   const missingGemini = capabilities && !capabilities.geminiConfigured;
   const missingStt =
     capabilities &&
     !capabilities.groqConfigured &&
     !capabilities.localWhisperConfigured &&
     !capabilities.geminiConfigured;
-
-  if (authChecking) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-[#08080D] text-white">
-        <div className="flex items-center gap-3 text-sm text-slate-300">
-          <Loader2 className="h-5 w-5 animate-spin text-violet-400" />
-          Loading studio...
-        </div>
-      </div>
-    );
-  }
-
-  if (!user) {
-    return <AuthPage onAuthenticated={setUser} />;
-  }
 
   return (
     <div className="relative min-h-screen overflow-x-hidden bg-[#08080D] text-white">
@@ -144,22 +122,6 @@ export function App() {
       </div>
 
       <main className="relative z-10 mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8 lg:py-12">
-        {/* Account Bar */}
-        <div className="mb-6 flex items-center justify-end gap-3">
-          <div className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-[#11121D] px-3.5 py-1.5 text-xs text-slate-300">
-            <User className="h-3.5 w-3.5 text-violet-400" />
-            <span className="font-medium text-white">{user.name}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => void handleLogout()}
-            className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#11121D] px-3.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-violet-400/40 hover:text-white"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            Sign Out
-          </button>
-        </div>
-
         {/* Hero Section */}
         <header className="mx-auto mb-10 max-w-3xl text-center">
           <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-violet-500/30 bg-violet-500/10 px-4 py-1.5 text-xs font-semibold uppercase tracking-wider text-violet-200">
@@ -180,8 +142,8 @@ export function App() {
           </div>
 
           <p className="mx-auto mt-4 max-w-2xl text-base text-slate-300 sm:text-lg">
-            Transform your long videos into engaging short videos with automatic AI captions,
-            emojis, and smart highlights.
+            Transform your long videos into engaging 9:16 short videos with customizable framing,
+            captions, colors, placement, and smart highlights.
           </p>
         </header>
 
@@ -256,9 +218,11 @@ export function App() {
 
           {activeJob && activeJob.shorts.length > 0 && (
             <ShortsGrid
+              jobId={activeJob.id}
               shorts={activeJob.shorts}
               downloadAllUrl={activeJob.downloadAllUrl}
               isStillProcessing={activeJob.status === 'processing'}
+              onShortUpdated={handleShortUpdated}
             />
           )}
         </div>

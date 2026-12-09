@@ -2,13 +2,39 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { config } from '../config.js';
-import type { JobState } from '../types.js';
+import type { CaptionCue, FrameAspectRatio, JobState } from '../types.js';
+import type { TargetResolution } from '../services/ffmpegService.js';
+
+export interface ShortRenderContext {
+  shortId: string;
+  index: number;
+  start: number;
+  end: number;
+  focalX: number;
+  cues: CaptionCue[];
+  outPath: string;
+}
+
+export interface JobRenderContext {
+  sourcePath: string;
+  uploadedFilePath?: string;
+  sourceW: number;
+  sourceH: number;
+  hasAudio: boolean;
+  frameAspect: FrameAspectRatio;
+  resolution: TargetResolution;
+  languageCode: string;
+  languageName: string;
+  workDir: string;
+  shorts: Map<string, ShortRenderContext>;
+}
 
 interface InternalJobRecord {
   state: JobState;
   emitter: EventEmitter;
   dirPath: string;
   fileMap: Map<string, string>;
+  renderContext?: JobRenderContext;
 }
 
 const jobs = new Map<string, InternalJobRecord>();
@@ -57,6 +83,17 @@ export function getShortFilePath(jobId: string, shortId: string): string | undef
   const record = jobs.get(jobId);
   if (!record) return undefined;
   return record.fileMap.get(shortId);
+}
+
+export function setJobRenderContext(jobId: string, ctx: JobRenderContext): void {
+  const record = jobs.get(jobId);
+  if (record) {
+    record.renderContext = ctx;
+  }
+}
+
+export function getJobRenderContext(jobId: string): JobRenderContext | undefined {
+  return jobs.get(jobId)?.renderContext;
 }
 
 export function updateJobState(id: string, patch: Partial<JobState>): JobState | undefined {
@@ -108,11 +145,16 @@ export async function expireJob(id: string): Promise<void> {
     shorts: [],
     downloadAllUrl: undefined,
   };
+  const uploadedPath = record.renderContext?.uploadedFilePath;
   record.fileMap.clear();
+  record.renderContext = undefined;
   record.emitter.emit('update', record.state);
 
   try {
     await fs.rm(record.dirPath, { recursive: true, force: true });
+    if (uploadedPath) {
+      await fs.rm(uploadedPath, { force: true }).catch(() => {});
+    }
   } catch {
     // Ignore cleanup errors
   }

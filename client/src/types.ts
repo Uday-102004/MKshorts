@@ -1,5 +1,15 @@
 export type VideoQuality = 'max' | '4k' | '1080p' | '720p';
-export type CaptionStyle = 'viral' | 'clean' | 'bold' | 'minimal' | 'none';
+export type FrameAspectRatio = '9:16' | '4:5' | '1:1' | '4:3' | '16:9';
+export type CaptionStyle =
+  | 'viral'
+  | 'clean'
+  | 'bold'
+  | 'minimal'
+  | 'neon'
+  | 'karaoke_box'
+  | 'outlined'
+  | 'typewriter'
+  | 'none';
 export type InputMethod = 'youtube' | 'upload';
 
 export type JobStage =
@@ -85,10 +95,13 @@ export interface GeneratedShort {
   height: number;
   resolutionLabel: string;
   sourceResolution: string;
+  frameAspect?: FrameAspectRatio;
   hasCaptions: boolean;
   spokenLanguage: string;
   captionLanguage: string;
   captionStyle: CaptionStyle;
+  captionColor?: string;
+  captionYPercent?: number;
   fileSizeBytes: number;
   previewUrl: string;
   downloadUrl: string;
@@ -121,8 +134,11 @@ export interface JobState {
 
 export interface VideoSettings {
   quality: VideoQuality;
+  frameAspect: FrameAspectRatio;
   spokenLanguage: string;
   captionLanguage: string;
   shortsCount: number;
   captionStyle: CaptionStyle;
+  captionColor: string;
+  captionYPercent: number;
 }

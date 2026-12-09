@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { config } from '../config.js';
-import type { VideoProbeInfo, VideoQuality } from '../types.js';
+import type { FrameAspectRatio, VideoProbeInfo, VideoQuality } from '../types.js';
 
 function runProcess(
   bin: string,
@@ -129,56 +129,76 @@ export interface TargetResolution {
   bgCropH: number;
 }
 
+const ASPECT_RATIOS: Record<FrameAspectRatio, number> = {
+  '9:16': 9 / 16,
+  '4:5': 4 / 5,
+  '1:1': 1,
+  '4:3': 4 / 3,
+  '16:9': 16 / 9,
+};
+
 /**
  * Computes genuine 9:16 output dimensions without upscaling the foreground frame.
- * For landscape/square sources (> 4:5), crops the main video to a wider 4:5 frame
- * centered inside the 9:16 vertical canvas so the main subject stays clearly visible.
+ * Supports inner frame ratios (9:16 full-bleed, or 4:5 / 1:1 / 4:3 / 16:9 inside a blurred 9:16 canvas).
  */
 export function computeTargetResolution(
   sourceW: number,
   sourceH: number,
-  quality: VideoQuality
+  quality: VideoQuality,
+  frameAspect: FrameAspectRatio = '4:5'
 ): TargetResolution {
   const outputRatio = 9 / 16;
-  const frame45Ratio = 4 / 5;
-  const sourceRatio = sourceW / sourceH;
-  const use45Frame = sourceRatio > frame45Ratio + 0.02;
+  const targetRatio = ASPECT_RATIOS[frameAspect] ?? 4 / 5;
+  const useOverlayFrame = frameAspect !== '9:16';
 
+  const is4kSource = sourceW > 2160 || sourceH > 1200;
   const tierMaxWidth: Record<VideoQuality, number> = {
     '720p': 720,
     '1080p': 1080,
     '4k': 2160,
-    max: 2160,
+    max: is4kSource ? 2160 : 1080,
   };
-  const capW = tierMaxWidth[quality] ?? 2160;
+  const capW = tierMaxWidth[quality] ?? 1080;
+  const sourceRatio = sourceW / sourceH;
 
-  if (use45Frame) {
-    const cropH = makeEven(sourceH);
-    const cropW = Math.min(makeEven(sourceW), makeEven(cropH * frame45Ratio));
+  if (useOverlayFrame) {
+    let cropW: number;
+    let cropH: number;
+    if (sourceRatio >= targetRatio) {
+      cropH = makeEven(sourceH);
+      cropW = Math.min(makeEven(sourceW), makeEven(cropH * targetRatio));
+    } else {
+      cropW = makeEven(sourceW);
+      cropH = Math.min(makeEven(sourceH), makeEven(cropW / targetRatio));
+    }
 
-    const bgCropH = makeEven(sourceH);
-    const bgCropW = Math.min(makeEven(sourceW), makeEven(bgCropH * outputRatio));
+    let bgCropW: number;
+    let bgCropH: number;
+    if (sourceRatio >= outputRatio) {
+      bgCropH = makeEven(sourceH);
+      bgCropW = Math.min(makeEven(sourceW), makeEven(bgCropH * outputRatio));
+    } else {
+      bgCropW = makeEven(sourceW);
+      bgCropH = Math.min(makeEven(sourceH), makeEven(bgCropW / outputRatio));
+    }
 
     const fgW = makeEven(Math.min(cropW, capW));
-    const fgH = makeEven(Math.min(cropH, Math.round(fgW / frame45Ratio)));
+    const fgH = makeEven(Math.min(cropH, Math.round(fgW / targetRatio)));
 
     const outW = fgW;
     const outH = makeEven(outW / outputRatio);
 
-    let label: string;
+    let tierTag: string;
     if (outW >= 2160) {
-      label = `4K 9:16 (${outW}×${outH} · 4:5)`;
-    } else if (fgH >= 2160) {
-      label = `2160p 9:16 (${outW}×${outH} · 4:5)`;
-    } else if (outW >= 1080) {
-      label = `1080p 9:16 (${outW}×${outH} · 4:5)`;
-    } else if (fgH >= 1080) {
-      label = `1080p Native (${outW}×${outH} · 4:5)`;
+      tierTag = '4K';
+    } else if (outW >= 1080 || fgH >= 1080) {
+      tierTag = '1080p';
     } else if (outW >= 720) {
-      label = `720p 9:16 (${outW}×${outH} · 4:5)`;
+      tierTag = '720p';
     } else {
-      label = `${fgH}p 9:16 (${outW}×${outH} · 4:5)`;
+      tierTag = `${fgH}p`;
     }
+    const label = `${tierTag} 9:16 (${outW}×${outH} · ${frameAspect})`;
 
     return {
       width: outW,
@@ -194,7 +214,7 @@ export function computeTargetResolution(
     };
   }
 
-  // Already vertical (<= 4:5): crop directly to full-bleed 9:16
+  // Full-bleed 9:16 output
   let cropW: number;
   let cropH: number;
   if (sourceRatio >= outputRatio) {
@@ -212,13 +232,15 @@ export function computeTargetResolution(
 
   let label: string;
   if (outW >= 2160 && outH >= 3840) {
-    label = `4K (${outW}×${outH})`;
-  } else if (outW >= 1080 && outH >= 1920) {
-    label = `1080p (${outW}×${outH})`;
+    label = `4K 9:16 (${outW}×${outH})`;
+  } else if (outH >= 1920 || outW >= 1080) {
+    label = `1080p 9:16 (${outW}×${outH})`;
+  } else if (outH >= 1080) {
+    label = `1080p Native 9:16 (${outW}×${outH})`;
   } else if (outW >= 720 && outH >= 1280) {
-    label = `720p (${outW}×${outH})`;
+    label = `720p 9:16 (${outW}×${outH})`;
   } else {
-    label = `${outH}p (${outW}×${outH})`;
+    label = `${outH}p 9:16 (${outW}×${outH})`;
   }
 
   return {

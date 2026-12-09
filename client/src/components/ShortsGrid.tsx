@@ -1,32 +1,66 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Archive,
   Captions,
+  Check,
   Clock,
   Download,
   Flame,
+  Loader2,
   Monitor,
+  MoveVertical,
   Pause,
   Play,
-  AlertCircle,
+  SlidersHorizontal,
 } from 'lucide-react';
-import type { GeneratedShort } from '../types';
+import { restyleGeneratedShort } from '../api';
+import {
+  CAPTION_COLOR_PRESETS,
+  CAPTION_POSITION_PRESETS,
+  CAPTION_STYLES,
+  getCaptionPreviewStyle,
+} from '../captionOptions';
+import type { CaptionStyle, GeneratedShort } from '../types';
 
 interface ShortsGridProps {
+  jobId: string;
   shorts: GeneratedShort[];
   downloadAllUrl?: string;
   isStillProcessing: boolean;
+  onShortUpdated: (updated: GeneratedShort) => void;
 }
 
 function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-const ShortCard: React.FC<{ short: GeneratedShort }> = ({ short }) => {
+const ShortCard: React.FC<{
+  jobId: string;
+  short: GeneratedShort;
+  isStillProcessing: boolean;
+  onShortUpdated: (updated: GeneratedShort) => void;
+}> = ({ jobId, short, isStillProcessing, onShortUpdated }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const frameRef = useRef<HTMLDivElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
+
+  // Interactive post-generation caption editor state
+  const [editingCaptions, setEditingCaptions] = useState(false);
+  const [draftStyle, setDraftStyle] = useState<CaptionStyle>(short.captionStyle);
+  const [draftColor, setDraftColor] = useState<string>(short.captionColor || '#FFE600');
+  const [draftY, setDraftY] = useState<number>(short.captionYPercent ?? 80);
+  const [savingCaptions, setSavingCaptions] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [savedNotice, setSavedNotice] = useState(false);
+
+  useEffect(() => {
+    setDraftStyle(short.captionStyle);
+    setDraftColor(short.captionColor || '#FFE600');
+    setDraftY(short.captionYPercent ?? 80);
+  }, [short.captionStyle, short.captionColor, short.captionYPercent]);
 
   const togglePlay = () => {
     const vid = videoRef.current;
@@ -35,6 +69,38 @@ const ShortCard: React.FC<{ short: GeneratedShort }> = ({ short }) => {
       void vid.play();
     } else {
       vid.pause();
+    }
+  };
+
+  const handleFrameClickForPlacement = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!editingCaptions || !frameRef.current) return;
+    const rect = frameRef.current.getBoundingClientRect();
+    if (rect.height <= 0) return;
+    const relY = ((e.clientY - rect.top) / rect.height) * 100;
+    const clamped = Math.min(88, Math.max(12, Math.round(relY)));
+    setDraftY(clamped);
+    setSavedNotice(false);
+  };
+
+  const handleApplyCaptionSettings = async () => {
+    setSaveError(null);
+    setSavedNotice(false);
+    setSavingCaptions(true);
+    try {
+      const { short: updated } = await restyleGeneratedShort({
+        jobId,
+        shortId: short.id,
+        captionStyle: draftStyle,
+        captionColor: draftColor,
+        captionYPercent: draftY,
+      });
+      onShortUpdated(updated);
+      setSavedNotice(true);
+      setEditingCaptions(false);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Failed to update caption placement.');
+    } finally {
+      setSavingCaptions(false);
     }
   };
 
@@ -63,15 +129,24 @@ const ShortCard: React.FC<{ short: GeneratedShort }> = ({ short }) => {
     }
   };
 
+  const previewBadgeStyle = getCaptionPreviewStyle(draftStyle, draftColor);
+
   return (
     <article className="glow-card glow-card-hover flex flex-col overflow-hidden rounded-2xl">
-      {/* Vertical 9:16 Video Preview */}
-      <div className="relative aspect-[9/16] w-full overflow-hidden bg-black">
+      {/* Vertical 9:16 Video Preview (supports click-to-place captions when editing) */}
+      <div
+        ref={frameRef}
+        onClick={handleFrameClickForPlacement}
+        className={`relative aspect-[9/16] w-full overflow-hidden bg-black ${
+          editingCaptions ? 'cursor-crosshair ring-2 ring-inset ring-violet-400/80' : ''
+        }`}
+      >
         <video
+          key={short.previewUrl}
           ref={videoRef}
           src={short.previewUrl}
           playsInline
-          controls
+          controls={!editingCaptions}
           preload="metadata"
           onPlay={() => setIsPlaying(true)}
           onPause={() => setIsPlaying(false)}
@@ -91,8 +166,37 @@ const ShortCard: React.FC<{ short: GeneratedShort }> = ({ short }) => {
           </span>
         </div>
 
-        {/* Center Play/Pause Quick Button (when paused) */}
-        {!isPlaying && (
+        {/* Interactive Caption Placement Guide Overlay */}
+        {editingCaptions && (
+          <div className="pointer-events-none absolute inset-0 bg-black/35">
+            <div className="absolute inset-x-3 top-12 rounded-lg border border-violet-400/40 bg-black/70 px-2.5 py-1.5 text-center text-[11px] font-medium text-violet-200 backdrop-blur">
+              Click anywhere on the video frame to move captions ({draftY}% from top)
+            </div>
+
+            {draftStyle !== 'none' ? (
+              <div
+                className="absolute inset-x-4 -translate-y-1/2 border-y border-dashed border-violet-300/70 py-1.5 text-center transition-all duration-100"
+                style={{ top: `${draftY}%` }}
+              >
+                <span
+                  className={`inline-block text-sm ${previewBadgeStyle.className}`}
+                  style={previewBadgeStyle.inlineStyle}
+                >
+                  {short.transcriptSnippet ? short.transcriptSnippet.slice(0, 32) : 'Sample Caption 🔥'}
+                </span>
+              </div>
+            ) : (
+              <div className="absolute inset-x-4 top-1/2 -translate-y-1/2 text-center">
+                <span className="rounded-lg bg-black/75 px-3 py-1 text-xs font-medium text-slate-300">
+                  No Captions Selected
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Center Play/Pause Quick Button (when paused & not placing captions) */}
+        {!isPlaying && !editingCaptions && (
           <button
             type="button"
             onClick={togglePlay}
@@ -130,12 +234,147 @@ const ShortCard: React.FC<{ short: GeneratedShort }> = ({ short }) => {
             >
               <Captions className="h-3 w-3" />
               {short.hasCaptions
-                ? `Captions: ${short.captionLanguage}`
+                ? `${short.captionStyle} · ${short.captionYPercent ?? 80}%`
                 : short.captionStyle === 'none'
                   ? 'No Captions'
                   : 'No Speech'}
             </span>
           </div>
+
+          {/* Interactive Caption Placement, Style & Color Panel */}
+          {editingCaptions && (
+            <div className="mt-4 space-y-3 rounded-xl border border-violet-500/30 bg-[#08080D] p-3.5">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-violet-200">
+                  <MoveVertical className="h-3.5 w-3.5 text-violet-400" />
+                  Caption Position ({draftY}%)
+                </span>
+                <span className="text-[11px] text-slate-400">or click video above</span>
+              </div>
+
+              <div className="flex flex-wrap gap-1">
+                {CAPTION_POSITION_PRESETS.map((pos) => (
+                  <button
+                    key={pos.label}
+                    type="button"
+                    disabled={savingCaptions}
+                    onClick={() => {
+                      setDraftY(pos.yPercent);
+                      setSavedNotice(false);
+                    }}
+                    className={`rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                      Math.abs(draftY - pos.yPercent) <= 5
+                        ? 'border-violet-400 bg-violet-500/25 text-white'
+                        : 'border-white/10 bg-[#11121D] text-slate-300 hover:border-white/25'
+                    }`}
+                  >
+                    {pos.label}
+                  </button>
+                ))}
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-300">
+                  Caption Style
+                </label>
+                <select
+                  value={draftStyle}
+                  disabled={savingCaptions}
+                  onChange={(e) => {
+                    setDraftStyle(e.target.value as CaptionStyle);
+                    setSavedNotice(false);
+                  }}
+                  className="w-full rounded-lg border border-white/10 bg-[#11121D] px-2.5 py-1.5 text-xs text-white outline-none focus:border-violet-500"
+                >
+                  {CAPTION_STYLES.map((st) => (
+                    <option key={st.value} value={st.value}>
+                      {st.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {draftStyle !== 'none' && (
+                <div>
+                  <label className="mb-1.5 block text-[11px] font-medium text-slate-300">
+                    Caption Color
+                  </label>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {CAPTION_COLOR_PRESETS.map((c) => (
+                      <button
+                        key={c.hex}
+                        type="button"
+                        disabled={savingCaptions}
+                        title={c.name}
+                        onClick={() => {
+                          setDraftColor(c.hex);
+                          setSavedNotice(false);
+                        }}
+                        className={`h-6 w-6 rounded-full border-2 ${
+                          draftColor.toUpperCase() === c.hex
+                            ? 'scale-110 border-white ring-1 ring-violet-400'
+                            : 'border-white/20'
+                        }`}
+                        style={{ backgroundColor: c.hex }}
+                      />
+                    ))}
+                    <input
+                      type="color"
+                      disabled={savingCaptions}
+                      value={draftColor}
+                      onChange={(e) => {
+                        setDraftColor(e.target.value.toUpperCase());
+                        setSavedNotice(false);
+                      }}
+                      className="h-6 w-8 cursor-pointer rounded border border-white/15 bg-transparent p-0"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {saveError && (
+                <p className="text-xs text-rose-300">{saveError}</p>
+              )}
+
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={savingCaptions}
+                  onClick={() => void handleApplyCaptionSettings()}
+                  className="gradient-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-60"
+                >
+                  {savingCaptions ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Re-rendering...
+                    </>
+                  ) : (
+                    <>
+                      <Check className="h-3.5 w-3.5" />
+                      Apply &amp; Save Video
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingCaptions}
+                  onClick={() => {
+                    setEditingCaptions(false);
+                    setSaveError(null);
+                  }}
+                  className="rounded-lg border border-white/15 px-3 py-2 text-xs font-medium text-slate-300 hover:text-white"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
+          {savedNotice && !editingCaptions && (
+            <p className="mt-2.5 text-xs font-medium text-emerald-400">
+              Caption placement &amp; style updated in rendered MP4.
+            </p>
+          )}
         </div>
 
         <div className="mt-4 space-y-2 border-t border-white/10 pt-4">
@@ -150,7 +389,7 @@ const ShortCard: React.FC<{ short: GeneratedShort }> = ({ short }) => {
             <button
               type="button"
               onClick={togglePlay}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-[#08080D] px-3.5 py-2.5 text-xs font-semibold text-slate-200 transition hover:border-white/30 hover:text-white"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-[#08080D] px-3 py-2.5 text-xs font-semibold text-slate-200 transition hover:border-white/30 hover:text-white"
             >
               {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
               {isPlaying ? 'Pause' : 'Play'}
@@ -158,12 +397,30 @@ const ShortCard: React.FC<{ short: GeneratedShort }> = ({ short }) => {
 
             <button
               type="button"
-              disabled={downloading}
+              disabled={isStillProcessing || savingCaptions}
+              onClick={() => {
+                setEditingCaptions((v) => !v);
+                setSaveError(null);
+              }}
+              title="Click video to reposition, restyle, or recolor captions"
+              className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-semibold transition ${
+                editingCaptions
+                  ? 'border-violet-400 bg-violet-500/20 text-white'
+                  : 'border-white/15 bg-[#08080D] text-slate-200 hover:border-violet-400/50 hover:text-white'
+              } disabled:opacity-50`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              Captions
+            </button>
+
+            <button
+              type="button"
+              disabled={downloading || savingCaptions}
               onClick={() => void handleDownloadMp4()}
-              className="gradient-primary gradient-primary-hover inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold text-white shadow-lg shadow-violet-600/20 transition hover:brightness-110 disabled:opacity-60"
+              className="gradient-primary gradient-primary-hover inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-white shadow-lg shadow-violet-600/20 transition hover:brightness-110 disabled:opacity-60"
             >
               <Download className="h-3.5 w-3.5" />
-              {downloading ? 'Preparing...' : `Download MP4 (${formatSize(short.fileSizeBytes)})`}
+              {downloading ? 'Preparing...' : `MP4 (${formatSize(short.fileSizeBytes)})`}
             </button>
           </div>
         </div>
@@ -173,9 +430,11 @@ const ShortCard: React.FC<{ short: GeneratedShort }> = ({ short }) => {
 };
 
 export const ShortsGrid: React.FC<ShortsGridProps> = ({
+  jobId,
   shorts,
   downloadAllUrl,
   isStillProcessing,
+  onShortUpdated,
 }) => {
   const [zipError, setZipError] = useState<string | null>(null);
 
@@ -206,7 +465,7 @@ export const ShortsGrid: React.FC<ShortsGridProps> = ({
           <p className="text-sm text-slate-400">
             {isStillProcessing
               ? 'More Shorts are rendering now — preview and download completed clips below.'
-              : 'Ready-to-post vertical 9:16 videos with synchronized captions and emojis.'}
+              : 'Click "Captions" on any Short to click-to-place captions, change style/color, and re-render.'}
           </p>
         </div>
 
@@ -230,7 +489,13 @@ export const ShortsGrid: React.FC<ShortsGridProps> = ({
 
       <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
         {shorts.map((short) => (
-          <ShortCard key={short.id} short={short} />
+          <ShortCard
+            key={short.id}
+            jobId={jobId}
+            short={short}
+            isStillProcessing={isStillProcessing}
+            onShortUpdated={onShortUpdated}
+          />
         ))}
       </div>
     </section>
