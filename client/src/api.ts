@@ -1,6 +1,10 @@
 import type {
   AuthUser,
+  CaptionAnimSpeed,
+  CaptionFontWeight,
   CaptionStyle,
+  FrameAspectRatio,
+  FramingMode,
   GeneratedShort,
   InputMethod,
   JobState,
@@ -213,11 +217,22 @@ export async function createGenerationJob(params: {
       uploadId: params.uploadId,
       quality: params.settings.quality,
       frameAspect: params.settings.frameAspect,
+      framingMode: params.settings.framingMode,
+      manualFocalX: params.settings.manualFocalX,
+      manualFocalY: params.settings.manualFocalY,
+      minClipDuration: params.settings.minClipDuration,
+      maxClipDuration: params.settings.maxClipDuration,
       spokenLanguage: params.settings.spokenLanguage,
       captionLanguage: params.settings.captionLanguage,
       shortsCount: params.settings.shortsCount,
       captionStyle: params.settings.captionStyle,
       captionColor: params.settings.captionColor,
+      captionBgColor: params.settings.captionBgColor,
+      captionFontFamily: params.settings.captionFontFamily,
+      captionFontSize: params.settings.captionFontSize,
+      captionFontWeight: params.settings.captionFontWeight,
+      captionAnimSpeed: params.settings.captionAnimSpeed,
+      captionWordsPerLine: params.settings.captionWordsPerLine,
       captionYPercent: params.settings.captionYPercent,
     }),
   });
@@ -235,6 +250,12 @@ export async function restyleGeneratedShort(params: {
   shortId: string;
   captionStyle: CaptionStyle;
   captionColor: string;
+  captionBgColor?: string;
+  captionFontFamily?: string;
+  captionFontSize?: number;
+  captionFontWeight?: CaptionFontWeight;
+  captionAnimSpeed?: CaptionAnimSpeed;
+  captionWordsPerLine?: number;
   captionYPercent: number;
 }): Promise<{ short: GeneratedShort; job?: JobState }> {
   const res = await fetch(
@@ -246,6 +267,12 @@ export async function restyleGeneratedShort(params: {
       body: JSON.stringify({
         captionStyle: params.captionStyle,
         captionColor: params.captionColor,
+        captionBgColor: params.captionBgColor,
+        captionFontFamily: params.captionFontFamily,
+        captionFontSize: params.captionFontSize,
+        captionFontWeight: params.captionFontWeight,
+        captionAnimSpeed: params.captionAnimSpeed,
+        captionWordsPerLine: params.captionWordsPerLine,
         captionYPercent: params.captionYPercent,
       }),
     }
@@ -257,6 +284,110 @@ export async function restyleGeneratedShort(params: {
   };
   if (!res.ok || !data.short) {
     throw new Error(data.error || 'Failed to update Short caption settings.');
+  }
+  return { short: data.short, job: data.job };
+}
+
+export async function changeShortOutputAspect(params: {
+  jobId: string;
+  shortId: string;
+  outputAspect: FrameAspectRatio;
+}): Promise<{ short: GeneratedShort; job?: JobState }> {
+  const res = await fetch(
+    `/api/jobs/${encodeURIComponent(params.jobId)}/shorts/${encodeURIComponent(params.shortId)}/aspect`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ outputAspect: params.outputAspect }),
+    }
+  );
+  const data = (await res.json()) as {
+    short?: GeneratedShort;
+    job?: JobState;
+    error?: string;
+  };
+  if (!res.ok || !data.short) {
+    throw new Error(data.error || 'Failed to render selected aspect ratio.');
+  }
+  return { short: data.short, job: data.job };
+}
+
+export async function regenerateShortThumbnails(params: {
+  jobId: string;
+  shortId: string;
+}): Promise<{ short: GeneratedShort; job?: JobState }> {
+  const res = await fetch(
+    `/api/jobs/${encodeURIComponent(params.jobId)}/shorts/${encodeURIComponent(params.shortId)}/thumbnails/regenerate`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+    }
+  );
+  const data = (await res.json()) as {
+    short?: GeneratedShort;
+    job?: JobState;
+    error?: string;
+  };
+  if (!res.ok || !data.short) {
+    throw new Error(data.error || 'Failed to regenerate thumbnails.');
+  }
+  return { short: data.short, job: data.job };
+}
+
+export async function reframeGeneratedShort(params: {
+  jobId: string;
+  shortId: string;
+  framingMode: FramingMode;
+  manualFocalX?: number;
+  manualFocalY?: number;
+}): Promise<{ short: GeneratedShort; job?: JobState }> {
+  const res = await fetch(
+    `/api/jobs/${encodeURIComponent(params.jobId)}/shorts/${encodeURIComponent(params.shortId)}/reframe`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        framingMode: params.framingMode,
+        manualFocalX: params.manualFocalX,
+        manualFocalY: params.manualFocalY,
+      }),
+    }
+  );
+  const data = (await res.json()) as {
+    short?: GeneratedShort;
+    job?: JobState;
+    error?: string;
+  };
+  if (!res.ok || !data.short) {
+    throw new Error(data.error || 'Failed to update framing.');
+  }
+  return { short: data.short, job: data.job };
+}
+
+export async function regenerateShortSocial(params: {
+  jobId: string;
+  shortId: string;
+  targetLanguage?: 'en' | 'te';
+}): Promise<{ short: GeneratedShort; job?: JobState }> {
+  const res = await fetch(
+    `/api/jobs/${encodeURIComponent(params.jobId)}/shorts/${encodeURIComponent(params.shortId)}/social/regenerate`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ targetLanguage: params.targetLanguage }),
+    }
+  );
+  const data = (await res.json()) as {
+    short?: GeneratedShort;
+    job?: JobState;
+    error?: string;
+  };
+  if (!res.ok || !data.short) {
+    throw new Error(data.error || 'Failed to regenerate social captions.');
   }
   return { short: data.short, job: data.job };
 }

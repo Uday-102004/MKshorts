@@ -11,10 +11,18 @@ import {
   createJobRecord,
   getJobState,
   getShortFilePath,
+  getThumbnailFilePath,
   startJobCleanupScheduler,
   subscribeToJob,
 } from './jobs/jobStore.js';
-import { restyleShortClip, runShortsPipeline } from './services/pipelineService.js';
+import {
+  changeShortOutputAspect,
+  reframeShortClip,
+  regenerateShortSocial,
+  regenerateShortThumbnails,
+  restyleShortClip,
+  runShortsPipeline,
+} from './services/pipelineService.js';
 import { normalizeHexColor } from './services/subtitleService.js';
 import { fetchYouTubeMetadata } from './services/youtubeService.js';
 import {
@@ -28,8 +36,11 @@ import {
 import { isSmtpConfigured } from './services/emailService.js';
 import {
   SHORTS_COUNTS,
+  type CaptionAnimSpeed,
+  type CaptionFontWeight,
   type CaptionStyle,
   type FrameAspectRatio,
+  type FramingMode,
   type GenerateJobRequest,
   type VideoQuality,
 } from './types.js';
@@ -224,8 +235,16 @@ app.post('/api/upload', upload.single('video'), (req: Request, res: Response) =>
 
 const VALID_QUALITIES = new Set<VideoQuality>(['max', '4k', '1080p', '720p']);
 const VALID_ASPECTS = new Set<FrameAspectRatio>(['9:16', '4:5', '1:1', '4:3', '16:9']);
+const VALID_FRAMING_MODES = new Set<FramingMode>([
+  'smart_center',
+  'face_focus',
+  'conversation',
+  'manual',
+]);
 const VALID_STYLES = new Set<CaptionStyle>([
+  'karaoke',
   'viral',
+  'word_pop',
   'clean',
   'bold',
   'minimal',
@@ -235,6 +254,8 @@ const VALID_STYLES = new Set<CaptionStyle>([
   'typewriter',
   'none',
 ]);
+const VALID_FONT_WEIGHTS = new Set<CaptionFontWeight>(['normal', 'bold', 'black']);
+const VALID_ANIM_SPEEDS = new Set<CaptionAnimSpeed>(['slow', 'normal', 'fast']);
 const VALID_COUNTS = new Set<number>(SHORTS_COUNTS);
 
 app.post('/api/jobs', (req: Request, res: Response) => {
@@ -268,12 +289,56 @@ app.post('/api/jobs', (req: Request, res: Response) => {
   const quality: VideoQuality = body.quality && VALID_QUALITIES.has(body.quality) ? body.quality : 'max';
   const frameAspect: FrameAspectRatio =
     body.frameAspect && VALID_ASPECTS.has(body.frameAspect) ? body.frameAspect : '4:5';
+  const framingMode: FramingMode =
+    body.framingMode && VALID_FRAMING_MODES.has(body.framingMode)
+      ? body.framingMode
+      : 'smart_center';
+  const manualFocalX =
+    typeof body.manualFocalX === 'number' && Number.isFinite(body.manualFocalX)
+      ? Math.min(0.95, Math.max(0.05, body.manualFocalX))
+      : 0.5;
+  const manualFocalY =
+    typeof body.manualFocalY === 'number' && Number.isFinite(body.manualFocalY)
+      ? Math.min(0.95, Math.max(0.05, body.manualFocalY))
+      : 0.45;
   const captionStyle: CaptionStyle =
-    body.captionStyle && VALID_STYLES.has(body.captionStyle) ? body.captionStyle : 'viral';
+    body.captionStyle && VALID_STYLES.has(body.captionStyle) ? body.captionStyle : 'karaoke';
   const captionColor = normalizeHexColor(
     typeof body.captionColor === 'string' ? body.captionColor : undefined,
     '#FFE600'
   );
+  const captionBgColor = normalizeHexColor(
+    typeof body.captionBgColor === 'string' ? body.captionBgColor : undefined,
+    '#11121D'
+  );
+  const captionFontFamily =
+    typeof body.captionFontFamily === 'string' && body.captionFontFamily.trim()
+      ? body.captionFontFamily.trim()
+      : 'Segoe UI';
+  const captionFontSize =
+    typeof body.captionFontSize === 'number' && Number.isFinite(body.captionFontSize)
+      ? Math.min(92, Math.max(34, Math.round(body.captionFontSize)))
+      : 64;
+  const captionFontWeight: CaptionFontWeight =
+    body.captionFontWeight && VALID_FONT_WEIGHTS.has(body.captionFontWeight)
+      ? body.captionFontWeight
+      : 'bold';
+  const captionAnimSpeed: CaptionAnimSpeed =
+    body.captionAnimSpeed && VALID_ANIM_SPEEDS.has(body.captionAnimSpeed)
+      ? body.captionAnimSpeed
+      : 'normal';
+  const captionWordsPerLine =
+    typeof body.captionWordsPerLine === 'number' && Number.isFinite(body.captionWordsPerLine)
+      ? Math.min(8, Math.max(2, Math.round(body.captionWordsPerLine)))
+      : 4;
+  const minClipDuration =
+    typeof body.minClipDuration === 'number' && Number.isFinite(body.minClipDuration)
+      ? Math.min(60, Math.max(10, Math.round(body.minClipDuration)))
+      : 30;
+  const maxClipDuration =
+    typeof body.maxClipDuration === 'number' && Number.isFinite(body.maxClipDuration)
+      ? Math.min(90, Math.max(minClipDuration + 5, Math.round(body.maxClipDuration)))
+      : 45;
   const captionYPercent =
     typeof body.captionYPercent === 'number' && Number.isFinite(body.captionYPercent)
       ? Math.min(88, Math.max(12, Math.round(body.captionYPercent)))
@@ -300,11 +365,22 @@ app.post('/api/jobs', (req: Request, res: Response) => {
     uploadId: body.uploadId,
     quality,
     frameAspect,
+    framingMode,
+    manualFocalX,
+    manualFocalY,
+    minClipDuration,
+    maxClipDuration,
     spokenLanguage,
     captionLanguage,
     shortsCount,
     captionStyle,
     captionColor,
+    captionBgColor,
+    captionFontFamily,
+    captionFontSize,
+    captionFontWeight,
+    captionAnimSpeed,
+    captionWordsPerLine,
     captionYPercent,
   };
 
@@ -430,10 +506,16 @@ app.get('/api/jobs/:id/shorts/:shortId/download', async (req: Request, res: Resp
     return;
   }
 
-  const shortMeta = job.shorts.find((s) => s.id === shortId);
+  const shortMeta =
+    job.compilationShort?.id === shortId
+      ? job.compilationShort
+      : job.shorts.find((s) => s.id === shortId);
   const slug = shortMeta ? sanitizeFileName(shortMeta.title) : shortId;
   const idxLabel = shortMeta ? String(shortMeta.index).padStart(2, '0') : '01';
-  const downloadName = `viral-short-${idxLabel}-${slug || 'clip'}.mp4`;
+  const downloadName =
+    shortMeta?.clipType === 'compilation'
+      ? `ultimate-viral-compilation-30s.mp4`
+      : `viral-short-${idxLabel}-${slug || 'clip'}.mp4`;
 
   res.download(filePath, downloadName);
 });
@@ -444,15 +526,43 @@ app.post('/api/jobs/:id/shorts/:shortId/restyle', async (req: Request, res: Resp
   const body = req.body as {
     captionStyle?: CaptionStyle;
     captionColor?: string;
+    captionBgColor?: string;
+    captionFontFamily?: string;
+    captionFontSize?: number;
+    captionFontWeight?: CaptionFontWeight;
+    captionAnimSpeed?: CaptionAnimSpeed;
+    captionWordsPerLine?: number;
     captionYPercent?: number;
   };
 
   const captionStyle: CaptionStyle =
-    body.captionStyle && VALID_STYLES.has(body.captionStyle) ? body.captionStyle : 'viral';
+    body.captionStyle && VALID_STYLES.has(body.captionStyle) ? body.captionStyle : 'karaoke';
   const captionColor = normalizeHexColor(
     typeof body.captionColor === 'string' ? body.captionColor : undefined,
     '#FFE600'
   );
+  const captionBgColor =
+    typeof body.captionBgColor === 'string'
+      ? normalizeHexColor(body.captionBgColor, '#11121D')
+      : undefined;
+  const captionFontFamily =
+    typeof body.captionFontFamily === 'string' ? body.captionFontFamily.trim() : undefined;
+  const captionFontSize =
+    typeof body.captionFontSize === 'number' && Number.isFinite(body.captionFontSize)
+      ? Math.min(92, Math.max(34, Math.round(body.captionFontSize)))
+      : undefined;
+  const captionFontWeight: CaptionFontWeight | undefined =
+    body.captionFontWeight && VALID_FONT_WEIGHTS.has(body.captionFontWeight)
+      ? body.captionFontWeight
+      : undefined;
+  const captionAnimSpeed: CaptionAnimSpeed | undefined =
+    body.captionAnimSpeed && VALID_ANIM_SPEEDS.has(body.captionAnimSpeed)
+      ? body.captionAnimSpeed
+      : undefined;
+  const captionWordsPerLine =
+    typeof body.captionWordsPerLine === 'number' && Number.isFinite(body.captionWordsPerLine)
+      ? Math.min(8, Math.max(2, Math.round(body.captionWordsPerLine)))
+      : undefined;
   const captionYPercent =
     typeof body.captionYPercent === 'number' && Number.isFinite(body.captionYPercent)
       ? Math.min(88, Math.max(12, Math.round(body.captionYPercent)))
@@ -464,12 +574,174 @@ app.post('/api/jobs/:id/shorts/:shortId/restyle', async (req: Request, res: Resp
       shortId,
       captionStyle,
       captionColor,
+      captionBgColor,
+      captionFontFamily,
+      captionFontSize,
+      captionFontWeight,
+      captionAnimSpeed,
+      captionWordsPerLine,
       captionYPercent,
     });
     res.json({ short, job: getJobState(jobId) });
   } catch (err) {
     res.status(400).json({
       error: err instanceof Error ? err.message : 'Failed to update caption styling.',
+    });
+  }
+});
+
+app.post('/api/jobs/:id/shorts/:shortId/aspect', async (req: Request, res: Response) => {
+  const jobId = String(req.params.id);
+  const shortId = String(req.params.shortId);
+  const body = req.body as { outputAspect?: FrameAspectRatio };
+  const outputAspect: FrameAspectRatio =
+    body.outputAspect && VALID_ASPECTS.has(body.outputAspect) ? body.outputAspect : '9:16';
+
+  try {
+    const short = await changeShortOutputAspect({ jobId, shortId, outputAspect });
+    res.json({ short, job: getJobState(jobId) });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Failed to render selected aspect ratio.',
+    });
+  }
+});
+
+app.get('/api/jobs/:id/shorts/:shortId/thumbnails/:thumbIndex', async (req: Request, res: Response) => {
+  const jobId = String(req.params.id);
+  const shortId = String(req.params.shortId);
+  const thumbIndex = Number(req.params.thumbIndex);
+
+  const job = getJobState(jobId);
+  if (!job) {
+    res.status(404).json({ error: 'Job not found.' });
+    return;
+  }
+  if (job.status === 'expired') {
+    res.status(410).json({ error: 'Thumbnail link has expired.' });
+    return;
+  }
+
+  const filePath = getThumbnailFilePath(jobId, shortId, thumbIndex);
+  if (!filePath || !existsSync(filePath)) {
+    res.status(404).json({ error: 'Thumbnail not found.' });
+    return;
+  }
+
+  if (req.query.download === '1') {
+    res.download(filePath, `thumbnail-${shortId}-${thumbIndex}.jpg`);
+  } else {
+    res.sendFile(filePath, { headers: { 'Content-Type': 'image/jpeg' } });
+  }
+});
+
+app.get('/api/jobs/:id/shorts/:shortId/thumbnails-all', async (req: Request, res: Response) => {
+  const jobId = String(req.params.id);
+  const shortId = String(req.params.shortId);
+  const job = getJobState(jobId);
+
+  if (!job) {
+    res.status(404).json({ error: 'Job not found.' });
+    return;
+  }
+
+  const paths: Array<{ filePath: string; name: string }> = [];
+  for (const idx of [1, 2, 3]) {
+    const fp = getThumbnailFilePath(jobId, shortId, idx);
+    if (fp && existsSync(fp)) {
+      paths.push({ filePath: fp, name: `thumbnail-${idx}.jpg` });
+    }
+  }
+
+  if (paths.length === 0) {
+    res.status(404).json({ error: 'Thumbnails are unavailable.' });
+    return;
+  }
+
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', `attachment; filename="thumbnails-${shortId}.zip"`);
+  const archive = archiver('zip', { zlib: { level: 1 } });
+  archive.on('error', (err) => {
+    if (!res.headersSent) {
+      res.status(500).json({ error: `Failed to archive thumbnails: ${err.message}` });
+    } else {
+      res.end();
+    }
+  });
+  archive.pipe(res);
+  for (const item of paths) {
+    archive.file(item.filePath, { name: item.name });
+  }
+  await archive.finalize();
+});
+
+app.post('/api/jobs/:id/shorts/:shortId/thumbnails/regenerate', async (req: Request, res: Response) => {
+  const jobId = String(req.params.id);
+  const shortId = String(req.params.shortId);
+
+  try {
+    const short = await regenerateShortThumbnails({ jobId, shortId });
+    res.json({ short, job: getJobState(jobId) });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Failed to regenerate thumbnails.',
+    });
+  }
+});
+
+app.post('/api/jobs/:id/shorts/:shortId/reframe', async (req: Request, res: Response) => {
+  const jobId = String(req.params.id);
+  const shortId = String(req.params.shortId);
+  const body = req.body as {
+    framingMode?: FramingMode;
+    manualFocalX?: number;
+    manualFocalY?: number;
+  };
+
+  const framingMode: FramingMode =
+    body.framingMode && VALID_FRAMING_MODES.has(body.framingMode)
+      ? body.framingMode
+      : 'smart_center';
+  const manualFocalX =
+    typeof body.manualFocalX === 'number' && Number.isFinite(body.manualFocalX)
+      ? Math.min(0.95, Math.max(0.05, body.manualFocalX))
+      : 0.5;
+  const manualFocalY =
+    typeof body.manualFocalY === 'number' && Number.isFinite(body.manualFocalY)
+      ? Math.min(0.95, Math.max(0.05, body.manualFocalY))
+      : 0.45;
+
+  try {
+    const short = await reframeShortClip({
+      jobId,
+      shortId,
+      framingMode,
+      manualFocalX,
+      manualFocalY,
+    });
+    res.json({ short, job: getJobState(jobId) });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Failed to update video framing.',
+    });
+  }
+});
+
+app.post('/api/jobs/:id/shorts/:shortId/social/regenerate', async (req: Request, res: Response) => {
+  const jobId = String(req.params.id);
+  const shortId = String(req.params.shortId);
+  const body = req.body as { targetLanguage?: string };
+  const targetLanguage =
+    body?.targetLanguage === 'te' || body?.targetLanguage === 'en'
+      ? body.targetLanguage
+      : undefined;
+
+  try {
+    const short = await regenerateShortSocial({ jobId, shortId, targetLanguage });
+    res.json({ short, job: getJobState(jobId) });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Failed to regenerate social captions.',
     });
   }
 });
@@ -486,20 +758,27 @@ app.get('/api/jobs/:id/download-all', async (req: Request, res: Response) => {
     res.status(410).json({ error: 'Download archive has expired. Please regenerate the Shorts.' });
     return;
   }
-  if (job.shorts.length === 0) {
+  const allClips = [
+    ...job.shorts,
+    ...(job.compilationShort ? [job.compilationShort] : []),
+  ];
+  if (allClips.length === 0) {
     res.status(404).json({ error: 'No generated Shorts available to archive.' });
     return;
   }
 
   const availableFiles: Array<{ filePath: string; entryName: string }> = [];
-  for (const short of job.shorts) {
+  for (const short of allClips) {
     const filePath = getShortFilePath(jobId, short.id);
     if (filePath && existsSync(filePath)) {
       const slug = sanitizeFileName(short.title) || 'clip';
       const idx = String(short.index).padStart(2, '0');
       availableFiles.push({
         filePath,
-        entryName: `short-${idx}-${slug}.mp4`,
+        entryName:
+          short.clipType === 'compilation'
+            ? `bonus-ultimate-compilation-30s.mp4`
+            : `short-${idx}-${slug}.mp4`,
       });
     }
   }

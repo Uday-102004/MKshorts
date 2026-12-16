@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { config } from '../config.js';
-import type { FrameAspectRatio, VideoProbeInfo, VideoQuality } from '../types.js';
+import type { FocalKeyframe, FrameAspectRatio, VideoProbeInfo, VideoQuality } from '../types.js';
 
 function runProcess(
   bin: string,
@@ -138,20 +138,87 @@ const ASPECT_RATIOS: Record<FrameAspectRatio, number> = {
 };
 
 /**
- * Computes genuine 9:16 output dimensions without upscaling the foreground frame.
- * Supports inner frame ratios (9:16 full-bleed, or 4:5 / 1:1 / 4:3 / 16:9 inside a blurred 9:16 canvas).
+ * Computes genuine output dimensions without upscaling the foreground frame.
+ * When outputAspect is '9:16', supports inner frame ratios (9:16 full-bleed, or 4:5 / 1:1 / 4:3 / 16:9 inside blurred 9:16).
+ * When outputAspect is '1:1', '4:5', '16:9', or '4:3', produces that true output aspect ratio with subject-centered cropping/fill.
  */
 export function computeTargetResolution(
   sourceW: number,
   sourceH: number,
   quality: VideoQuality,
-  frameAspect: FrameAspectRatio = '4:5'
+  frameAspect: FrameAspectRatio = '4:5',
+  outputAspect: FrameAspectRatio = '9:16'
 ): TargetResolution {
-  const outputRatio = 9 / 16;
+  const outputRatio = ASPECT_RATIOS[outputAspect] ?? 9 / 16;
+  const sourceRatio = sourceW / sourceH;
+  const is4kSource = sourceW > 2160 || sourceH > 1200;
+
+  if (outputAspect !== '9:16') {
+    const tierMaxLongSide: Record<VideoQuality, number> = {
+      '720p': outputRatio >= 1 ? 1280 : 720,
+      '1080p': outputRatio >= 1 ? 1920 : 1080,
+      '4k': outputRatio >= 1 ? 3840 : 2160,
+      max: is4kSource ? (outputRatio >= 1 ? 3840 : 2160) : outputRatio >= 1 ? 1920 : 1080,
+    };
+    const capW = tierMaxLongSide[quality] ?? 1080;
+
+    // If trying to output a wide ratio (16:9 / 4:3) from a vertical source, use blurred background fill so heads aren't chopped
+    const needsBlurredFill = outputRatio > sourceRatio + 0.35;
+    if (needsBlurredFill) {
+      const bgCropW = makeEven(sourceW);
+      const bgCropH = Math.min(makeEven(sourceH), makeEven(bgCropW / outputRatio));
+      const outW = makeEven(Math.min(bgCropW, capW));
+      const outH = makeEven(Math.round(outW / outputRatio));
+
+      const fgH = outH;
+      const fgW = makeEven(Math.min(sourceW, Math.round(fgH * sourceRatio)));
+      const label = `${outH}p ${outputAspect} (${outW}×${outH})`;
+
+      return {
+        width: outW,
+        height: outH,
+        label,
+        use45Frame: true,
+        cropW: makeEven(sourceW),
+        cropH: makeEven(sourceH),
+        fgW,
+        fgH,
+        bgCropW,
+        bgCropH,
+      };
+    }
+
+    let cropW: number;
+    let cropH: number;
+    if (sourceRatio >= outputRatio) {
+      cropH = makeEven(sourceH);
+      cropW = Math.min(makeEven(sourceW), makeEven(cropH * outputRatio));
+    } else {
+      cropW = makeEven(sourceW);
+      cropH = Math.min(makeEven(sourceH), makeEven(cropW / outputRatio));
+    }
+
+    const outW = makeEven(Math.min(cropW, capW));
+    const outH = makeEven(Math.min(cropH, Math.round(outW / outputRatio)));
+    const label = `${outH}p ${outputAspect} (${outW}×${outH})`;
+
+    return {
+      width: outW,
+      height: outH,
+      label,
+      use45Frame: false,
+      cropW,
+      cropH,
+      fgW: outW,
+      fgH: outH,
+      bgCropW: cropW,
+      bgCropH: cropH,
+    };
+  }
+
   const targetRatio = ASPECT_RATIOS[frameAspect] ?? 4 / 5;
   const useOverlayFrame = frameAspect !== '9:16';
 
-  const is4kSource = sourceW > 2160 || sourceH > 1200;
   const tierMaxWidth: Record<VideoQuality, number> = {
     '720p': 720,
     '1080p': 1080,
@@ -159,7 +226,6 @@ export function computeTargetResolution(
     max: is4kSource ? 2160 : 1080,
   };
   const capW = tierMaxWidth[quality] ?? 1080;
-  const sourceRatio = sourceW / sourceH;
 
   if (useOverlayFrame) {
     let cropW: number;
@@ -372,6 +438,36 @@ function parseTimestampToSeconds(ts: string): number {
   return parts[0] * 3600 + parts[1] * 60 + parts[2];
 }
 
+function buildDynamicCropExpr(
+  points: Array<{ time: number; pos: number }>,
+  maxOffset: number,
+  fallbackPos: number
+): string {
+  if (maxOffset <= 0) return '0';
+  if (points.length <= 1) return String(fallbackPos);
+
+  const distinctMoves = points.some((p) => Math.abs(p.pos - points[0].pos) >= 3);
+  if (!distinctMoves) {
+    return String(Math.min(maxOffset, Math.max(0, Math.round(points[0].pos))));
+  }
+
+  let expr = String(Math.min(maxOffset, Math.max(0, Math.round(points[points.length - 1].pos))));
+  for (let i = points.length - 2; i >= 0; i--) {
+    const p0 = points[i];
+    const p1 = points[i + 1];
+    const dt = Math.max(0.1, Number((p1.time - p0.time).toFixed(2)));
+    const x0 = Math.min(maxOffset, Math.max(0, Math.round(p0.pos)));
+    const x1 = Math.min(maxOffset, Math.max(0, Math.round(p1.pos)));
+    const seg =
+      x0 === x1
+        ? String(x0)
+        : `lerp(${x0},${x1},clip((t-${p0.time.toFixed(2)})/${dt},0,1))`;
+    expr = `if(lt(t,${p1.time.toFixed(2)}),${seg},${expr})`;
+  }
+
+  return `'clip(${expr},0,${maxOffset})'`;
+}
+
 export async function renderShortClip(params: {
   sourcePath: string;
   outPath: string;
@@ -382,6 +478,8 @@ export async function renderShortClip(params: {
   sourceH: number;
   hasAudio: boolean;
   focalX: number;
+  focalY?: number;
+  keyframes?: FocalKeyframe[];
   resolution: TargetResolution;
   onProgress?: (fraction: number) => void;
 }): Promise<void> {
@@ -395,16 +493,37 @@ export async function renderShortClip(params: {
     sourceH,
     hasAudio,
     focalX,
+    focalY = 0.45,
+    keyframes,
     resolution,
     onProgress,
   } = params;
 
   const duration = Math.max(1, end - start);
   const clampedFocal = Math.min(1, Math.max(0, focalX));
+  const clampedFocalY = Math.min(1, Math.max(0, focalY));
   const maxOffsetX = Math.max(0, sourceW - resolution.cropW);
-  const cropX = Math.round(clampedFocal * sourceW - resolution.cropW / 2);
-  const safeCropX = Math.min(maxOffsetX, Math.max(0, cropX));
-  const safeCropY = Math.max(0, Math.round((sourceH - resolution.cropH) / 2));
+  const maxOffsetY = Math.max(0, sourceH - resolution.cropH);
+  const safeCropX = Math.min(
+    maxOffsetX,
+    Math.max(0, Math.round(clampedFocal * sourceW - resolution.cropW / 2))
+  );
+  const safeCropY = Math.min(
+    maxOffsetY,
+    Math.max(0, Math.round(clampedFocalY * sourceH - resolution.cropH / 2))
+  );
+
+  const fgXPoints = (keyframes ?? []).map((k) => ({
+    time: k.time,
+    pos: Math.min(maxOffsetX, Math.max(0, Math.round(k.focalX * sourceW - resolution.cropW / 2))),
+  }));
+  const fgYPoints = (keyframes ?? []).map((k) => ({
+    time: k.time,
+    pos: Math.min(maxOffsetY, Math.max(0, Math.round(k.focalY * sourceH - resolution.cropH / 2))),
+  }));
+
+  const fgCropXExpr = buildDynamicCropExpr(fgXPoints, maxOffsetX, safeCropX);
+  const fgCropYExpr = buildDynamicCropExpr(fgYPoints, maxOffsetY, safeCropY);
 
   const args = [
     '-y',
@@ -424,8 +543,9 @@ export async function renderShortClip(params: {
 
   if (resolution.use45Frame) {
     const bgMaxX = Math.max(0, sourceW - resolution.bgCropW);
+    const bgMaxY = Math.max(0, sourceH - resolution.bgCropH);
     const bgCropX = Math.min(bgMaxX, Math.max(0, Math.round(clampedFocal * sourceW - resolution.bgCropW / 2)));
-    const bgCropY = Math.max(0, Math.round((sourceH - resolution.bgCropH) / 2));
+    const bgCropY = Math.min(bgMaxY, Math.max(0, Math.round(clampedFocalY * sourceH - resolution.bgCropH / 2)));
     const tinyW = makeEven(Math.max(64, Math.round(resolution.width / 4)));
     const tinyH = makeEven(Math.max(112, Math.round(resolution.height / 4)));
 
@@ -433,7 +553,7 @@ export async function renderShortClip(params: {
     const filterComplex = [
       `[0:v]setpts=PTS-STARTPTS,split=2[bgsrc][fgsrc]`,
       `[bgsrc]crop=${resolution.bgCropW}:${resolution.bgCropH}:${bgCropX}:${bgCropY},scale=${tinyW}:${tinyH}:flags=fast_bilinear,boxblur=10:2,eq=brightness=-0.20:saturation=0.85,scale=${resolution.width}:${resolution.height}:flags=bilinear[bg]`,
-      `[fgsrc]crop=${resolution.cropW}:${resolution.cropH}:${safeCropX}:${safeCropY},scale=${resolution.fgW}:${resolution.fgH}:flags=lanczos[fg]`,
+      `[fgsrc]crop=${resolution.cropW}:${resolution.cropH}:${fgCropXExpr}:${fgCropYExpr},scale=${resolution.fgW}:${resolution.fgH}:flags=lanczos[fg]`,
       composeChain,
     ].join(';');
 
@@ -445,9 +565,9 @@ export async function renderShortClip(params: {
     }
   } else {
     const vfParts = [
-      `crop=${resolution.cropW}:${resolution.cropH}:${safeCropX}:${safeCropY}`,
-      `scale=${resolution.width}:${resolution.height}:flags=lanczos`,
       'setpts=PTS-STARTPTS',
+      `crop=${resolution.cropW}:${resolution.cropH}:${fgCropXExpr}:${fgCropYExpr}`,
+      `scale=${resolution.width}:${resolution.height}:flags=lanczos`,
     ];
     if (assFilter) vfParts.push(assFilter);
 
@@ -481,4 +601,251 @@ export async function renderShortClip(params: {
       onProgress(Math.min(1, Math.max(0, elapsed / duration)));
     }
   });
+}
+
+/**
+ * Fast low-res FFmpeg visual scene change detection across the entire source video.
+ * Returns sorted transition timestamps in seconds (gracefully returns [] on errors).
+ */
+export async function detectSceneChanges(
+  videoPath: string,
+  duration: number,
+  maxTimestamps = 40
+): Promise<number[]> {
+  try {
+    // Subsample FPS slightly on long videos so scene scanning completes in seconds
+    const fpsFilter = duration > 1200 ? 'fps=1,scale=240:-2,' : 'fps=2,scale=240:-2,';
+    const { stderr } = await runProcess(config.ffmpegPath, [
+      '-i',
+      videoPath,
+      '-an',
+      '-vf',
+      `${fpsFilter}select='gt(scene,0.28)',showinfo`,
+      '-f',
+      'null',
+      '-',
+    ]);
+
+    const times: number[] = [];
+    const regex = /pts_time:(\d+(?:\.\d+)?)/g;
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(stderr)) !== null) {
+      const t = Number(m[1]);
+      if (Number.isFinite(t) && t > 1 && t < duration - 1) {
+        if (times.length === 0 || t - times[times.length - 1] >= 4) {
+          times.push(Number(t.toFixed(1)));
+        }
+      }
+      if (times.length >= maxTimestamps) break;
+    }
+    return times;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Renders the <= 30-second AI Ultimate Viral Compilation by rendering each sub-moment with
+ * character-centered framing, concatenating cleanly with normalized audio, and burning captions.
+ */
+export async function renderCompilationClip(params: {
+  sourcePath: string;
+  outPath: string;
+  workDir: string;
+  assPath?: string;
+  segments: Array<{
+    start: number;
+    end: number;
+    focalX: number;
+    focalY: number;
+    keyframes?: FocalKeyframe[];
+  }>;
+  sourceW: number;
+  sourceH: number;
+  hasAudio: boolean;
+  resolution: TargetResolution;
+}): Promise<void> {
+  const {
+    sourcePath,
+    outPath,
+    workDir,
+    assPath,
+    segments,
+    sourceW,
+    sourceH,
+    hasAudio,
+    resolution,
+  } = params;
+
+  if (segments.length === 0) {
+    throw new Error('No compilation moments provided.');
+  }
+
+  const segDir = path.join(workDir, `comp_segs_${Date.now()}`);
+  await fs.mkdir(segDir, { recursive: true });
+
+  const segPaths: string[] = [];
+  try {
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      const segPath = path.join(segDir, `seg_${i}.mp4`);
+      await renderShortClip({
+        sourcePath,
+        outPath: segPath,
+        start: seg.start,
+        end: seg.end,
+        sourceW,
+        sourceH,
+        hasAudio,
+        focalX: seg.focalX,
+        focalY: seg.focalY,
+        keyframes: seg.keyframes,
+        resolution,
+      });
+      segPaths.push(segPath);
+    }
+
+    const args: string[] = ['-y'];
+    for (const p of segPaths) {
+      args.push('-i', p);
+    }
+
+    const assFilter = assPath ? `ass='${escapeFilterPath(assPath)}'` : '';
+    const n = segPaths.length;
+
+    if (hasAudio) {
+      const inputs = Array.from({ length: n }, (_, i) => `[${i}:v][${i}:a]`).join('');
+      const vPost = assFilter ? `[vcat]${assFilter}[vout]` : '[vcat]null[vout]';
+      const filterComplex = `${inputs}concat=n=${n}:v=1:a=1[vcat][acat];${vPost};[acat]dynaudnorm[aout]`;
+      args.push('-filter_complex', filterComplex, '-map', '[vout]', '-map', '[aout]');
+      args.push('-c:a', 'aac', '-b:a', '192k');
+    } else {
+      const inputs = Array.from({ length: n }, (_, i) => `[${i}:v]`).join('');
+      const vPost = assFilter ? `[vcat]${assFilter}[vout]` : '[vcat]null[vout]';
+      const filterComplex = `${inputs}concat=n=${n}:v=1:a=0[vcat];${vPost}`;
+      args.push('-filter_complex', filterComplex, '-map', '[vout]', '-an');
+    }
+
+    args.push(
+      '-t',
+      '30.0',
+      '-c:v',
+      'libx264',
+      '-preset',
+      'veryfast',
+      '-crf',
+      '19',
+      '-pix_fmt',
+      'yuv420p',
+      '-movflags',
+      '+faststart',
+      outPath
+    );
+
+    await runProcess(config.ffmpegPath, args);
+  } finally {
+    await fs.rm(segDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+export interface VerticalThumbnailSpec {
+  index: 1 | 2 | 3;
+  styleName: string;
+  label: string;
+  timestamp: number;
+  filePath: string;
+}
+
+/**
+ * Generates 3 vertical 9:16 thumbnails from real frames of the clip centered on the tracked character.
+ */
+export async function generateVerticalThumbnails(params: {
+  sourcePath: string;
+  outDir: string;
+  timestamps: [number, number, number];
+  sourceW: number;
+  sourceH: number;
+  focalX: number;
+  focalY: number;
+}): Promise<VerticalThumbnailSpec[]> {
+  const { sourcePath, outDir, timestamps, sourceW, sourceH, focalX, focalY } = params;
+  await fs.mkdir(outDir, { recursive: true });
+
+  const outRatio = 9 / 16;
+  const sourceRatio = sourceW / sourceH;
+  let cropW: number;
+  let cropH: number;
+  if (sourceRatio >= outRatio) {
+    cropH = makeEven(sourceH);
+    cropW = Math.min(makeEven(sourceW), makeEven(cropH * outRatio));
+  } else {
+    cropW = makeEven(sourceW);
+    cropH = Math.min(makeEven(sourceH), makeEven(cropW / outRatio));
+  }
+
+  const maxOffsetX = Math.max(0, sourceW - cropW);
+  const maxOffsetY = Math.max(0, sourceH - cropH);
+  const safeX = Math.min(maxOffsetX, Math.max(0, Math.round(focalX * sourceW - cropW / 2)));
+  const safeY = Math.min(maxOffsetY, Math.max(0, Math.round(focalY * sourceH - cropH / 2)));
+
+  const targetW = makeEven(Math.min(cropW, 1080));
+  const targetH = makeEven(Math.min(cropH, Math.round(targetW / outRatio)));
+
+  const styles: Array<{
+    index: 1 | 2 | 3;
+    styleName: string;
+    label: string;
+    grade: string;
+  }> = [
+    {
+      index: 1,
+      styleName: 'cinematic_viral',
+      label: 'Cinematic Viral',
+      grade: 'eq=contrast=1.12:saturation=1.18:brightness=0.02,unsharp=5:5:0.7:5:5:0.0',
+    },
+    {
+      index: 2,
+      styleName: 'emotional_dramatic',
+      label: 'Emotional / Dramatic',
+      grade: 'eq=contrast=1.18:saturation=0.92:brightness=-0.03,colorbalance=rs=-0.04:bs=0.05:rh=0.04',
+    },
+    {
+      index: 3,
+      styleName: 'bold_high_impact',
+      label: 'Bold High-Impact',
+      grade: 'eq=contrast=1.24:saturation=1.28:brightness=0.03,unsharp=5:5:0.9:5:5:0.0',
+    },
+  ];
+
+  const results: VerticalThumbnailSpec[] = [];
+  for (let i = 0; i < styles.length; i++) {
+    const st = styles[i];
+    const ts = Math.max(0, Number((timestamps[i] ?? timestamps[0]).toFixed(2)));
+    const filePath = path.join(outDir, `thumb_${st.index}.jpg`);
+
+    await runProcess(config.ffmpegPath, [
+      '-y',
+      '-ss',
+      ts.toFixed(2),
+      '-i',
+      sourcePath,
+      '-frames:v',
+      '1',
+      '-vf',
+      `crop=${cropW}:${cropH}:${safeX}:${safeY},scale=${targetW}:${targetH}:flags=lanczos,${st.grade}`,
+      '-q:v',
+      '2',
+      filePath,
+    ]);
+
+    results.push({
+      index: st.index,
+      styleName: st.styleName,
+      label: st.label,
+      timestamp: ts,
+      filePath,
+    });
+  }
+
+  return results;
 }

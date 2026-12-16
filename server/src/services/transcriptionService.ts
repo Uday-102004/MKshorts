@@ -340,11 +340,15 @@ export async function transcribeAudioChunks(params: {
       ? normalizeLanguageCode(spokenLanguage)
       : normalizeLanguageCode(detectedRaw);
 
+  const finalSegments = allSegments.map((seg, idx) => ({ ...seg, id: idx }));
+  const hasWordTimestamps = finalSegments.some((seg) => Boolean(seg.words && seg.words.length > 0));
+
   return {
     detectedLanguageCode: normalized.code,
     detectedLanguageName: normalized.name,
     text: allTexts.join(' ').trim(),
-    segments: allSegments.map((seg, idx) => ({ ...seg, id: idx })),
+    segments: finalSegments,
     provider,
+    hasWordTimestamps,
   };
 }

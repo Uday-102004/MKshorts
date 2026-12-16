@@ -2,17 +2,45 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { config } from '../config.js';
-import type { CaptionCue, FrameAspectRatio, JobState } from '../types.js';
+import type {
+  CaptionCue,
+  CompilationMoment,
+  FocalKeyframe,
+  FrameAspectRatio,
+  FramingMode,
+  JobState,
+  VideoQuality,
+} from '../types.js';
 import type { TargetResolution } from '../services/ffmpegService.js';
+
+export interface CompilationMomentTrack {
+  start: number;
+  end: number;
+  focalX: number;
+  focalY: number;
+  keyframes: FocalKeyframe[];
+}
 
 export interface ShortRenderContext {
   shortId: string;
   index: number;
+  clipType: 'short' | 'compilation';
+  title: string;
+  hook: string;
+  reason: string;
+  transcriptText: string;
   start: number;
   end: number;
+  framingMode: FramingMode;
   focalX: number;
+  focalY: number;
+  keyframes: FocalKeyframe[];
+  compilationTracks?: CompilationMomentTrack[];
+  compilationMoments?: CompilationMoment[];
   cues: CaptionCue[];
   outPath: string;
+  outputAspect: FrameAspectRatio;
+  thumbDir: string;
 }
 
 export interface JobRenderContext {
@@ -21,6 +49,7 @@ export interface JobRenderContext {
   sourceW: number;
   sourceH: number;
   hasAudio: boolean;
+  quality: VideoQuality;
   frameAspect: FrameAspectRatio;
   resolution: TargetResolution;
   languageCode: string;
@@ -34,6 +63,7 @@ interface InternalJobRecord {
   emitter: EventEmitter;
   dirPath: string;
   fileMap: Map<string, string>;
+  thumbMap: Map<string, string>;
   renderContext?: JobRenderContext;
 }
 
@@ -50,7 +80,7 @@ export function createJobRecord(id: string, totalShortsCount: number): JobState 
     stage: 'queued',
     stageLabel: 'Initializing pipeline',
     progress: 2,
-    message: 'Preparing AI video processing pipeline...',
+    message: 'Preparing AI Viral Video Intelligence Studio...',
     shorts: [],
     completedShortsCount: 0,
     totalShortsCount,
@@ -63,6 +93,7 @@ export function createJobRecord(id: string, totalShortsCount: number): JobState 
     emitter: new EventEmitter(),
     dirPath,
     fileMap: new Map(),
+    thumbMap: new Map(),
   });
 
   return state;
@@ -83,6 +114,28 @@ export function getShortFilePath(jobId: string, shortId: string): string | undef
   const record = jobs.get(jobId);
   if (!record) return undefined;
   return record.fileMap.get(shortId);
+}
+
+export function registerThumbnailFile(
+  jobId: string,
+  shortId: string,
+  thumbIndex: number,
+  filePath: string
+): void {
+  const record = jobs.get(jobId);
+  if (record) {
+    record.thumbMap.set(`${shortId}:${thumbIndex}`, filePath);
+  }
+}
+
+export function getThumbnailFilePath(
+  jobId: string,
+  shortId: string,
+  thumbIndex: number
+): string | undefined {
+  const record = jobs.get(jobId);
+  if (!record) return undefined;
+  return record.thumbMap.get(`${shortId}:${thumbIndex}`);
 }
 
 export function setJobRenderContext(jobId: string, ctx: JobRenderContext): void {
@@ -143,10 +196,12 @@ export async function expireJob(id: string): Promise<void> {
     stageLabel: 'Download links expired',
     message: 'Temporary generated videos have expired and been cleaned up.',
     shorts: [],
+    compilationShort: undefined,
     downloadAllUrl: undefined,
   };
   const uploadedPath = record.renderContext?.uploadedFilePath;
   record.fileMap.clear();
+  record.thumbMap.clear();
   record.renderContext = undefined;
   record.emitter.emit('update', record.state);
 

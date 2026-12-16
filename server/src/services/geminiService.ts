@@ -4,8 +4,10 @@ import { config } from '../config.js';
 import type {
   CaptionCue,
   CaptionStyle,
+  CompilationMoment,
   HighlightCandidate,
   TranscriptSegment,
+  ViralScoreBreakdown,
 } from '../types.js';
 import { normalizeLanguageCode } from './transcriptionService.js';
 
@@ -29,7 +31,7 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function classifyGeminiError(err: unknown): {
+export function classifyGeminiError(err: unknown): {
   transient: boolean;
   notFound: boolean;
   message: string;
@@ -57,7 +59,7 @@ function classifyGeminiError(err: unknown): {
   return { transient, notFound, message };
 }
 
-async function generateWithGeminiFallback(
+export async function generateWithGeminiFallback(
   params: Omit<GenerateContentParameters, 'model'>
 ): Promise<string> {
   const ai = getGeminiClient();
@@ -96,7 +98,7 @@ async function generateWithGeminiFallback(
     : new Error('Gemini API is temporarily unavailable. Please try again shortly.');
 }
 
-async function callGroqJsonFallback(prompt: string): Promise<string> {
+export async function callGroqJsonFallback(prompt: string): Promise<string> {
   if (!config.groqApiKey || config.groqApiKey.startsWith('your_')) {
     throw new Error('Groq fallback key unavailable.');
   }
@@ -209,66 +211,199 @@ function findUncoveredRanges(
   return gaps;
 }
 
+function clampScore(v: unknown, fallback = 82): number {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(99, Math.max(40, Math.round(n)));
+}
+
+function normalizeBreakdown(raw?: Partial<ViralScoreBreakdown>, overall = 85): ViralScoreBreakdown {
+  return {
+    hookStrength: clampScore(raw?.hookStrength, overall),
+    emotionalIntensity: clampScore(raw?.emotionalIntensity, overall - 2),
+    entertainmentValue: clampScore(raw?.entertainmentValue, overall - 1),
+    dialogueQuality: clampScore(raw?.dialogueQuality, overall),
+    visualInterest: clampScore(raw?.visualInterest, overall - 3),
+    unexpectedMoments: clampScore(raw?.unexpectedMoments, overall - 4),
+    shareability: clampScore(raw?.shareability, overall),
+    contextCompleteness: clampScore(raw?.contextCompleteness, overall + 1),
+    retentionPotential: clampScore(raw?.retentionPotential, overall),
+  };
+}
+
+/**
+ * Snaps raw clip timestamps to the nearest natural transcript segment boundary
+ * within a small tolerance so clips avoid cutting mid-sentence.
+ */
+function snapToSegmentBoundaries(
+  start: number,
+  end: number,
+  segments: TranscriptSegment[],
+  videoDuration: number,
+  minClip: number,
+  maxClip: number
+): { start: number; end: number } {
+  let snappedStart = start;
+  let snappedEnd = end;
+
+  let bestStartDiff = 2.6;
+  for (const seg of segments) {
+    const diff = Math.abs(seg.start - start);
+    if (diff < bestStartDiff) {
+      bestStartDiff = diff;
+      snappedStart = seg.start;
+    }
+  }
+
+  let bestEndDiff = 2.8;
+  for (const seg of segments) {
+    const diff = Math.abs(seg.end - end);
+    if (diff < bestEndDiff && seg.end - snappedStart >= minClip && seg.end - snappedStart <= maxClip) {
+      bestEndDiff = diff;
+      snappedEnd = seg.end;
+    }
+  }
+
+  snappedStart = Math.max(0, snappedStart);
+  snappedEnd = Math.min(videoDuration, snappedEnd);
+  if (snappedEnd - snappedStart < minClip) {
+    snappedEnd = Math.min(videoDuration, snappedStart + minClip);
+    if (snappedEnd - snappedStart < minClip) {
+      snappedStart = Math.max(0, snappedEnd - minClip);
+    }
+  } else if (snappedEnd - snappedStart > maxClip) {
+    snappedEnd = snappedStart + maxClip;
+  }
+
+  return {
+    start: Number(snappedStart.toFixed(2)),
+    end: Number(snappedEnd.toFixed(2)),
+  };
+}
+
+/**
+ * Builds overlapping timeline chunks for very long videos so the entire source
+ * from beginning to end is analyzed without skipping the middle or ending.
+ */
+function buildTimelineChunks(segments: TranscriptSegment[], chunkMinutes = 12, overlapSec = 45): TranscriptSegment[][] {
+  if (segments.length <= 160) return [segments];
+
+  const totalEnd = segments[segments.length - 1].end;
+  const chunkDur = chunkMinutes * 60;
+  if (totalEnd <= chunkDur + 60) return [segments];
+
+  const chunks: TranscriptSegment[][] = [];
+  let cursor = 0;
+  while (cursor < totalEnd) {
+    const winEnd = cursor + chunkDur;
+    const slice = segments.filter((s) => s.end > cursor && s.start < winEnd);
+    if (slice.length > 0) chunks.push(slice);
+    if (winEnd >= totalEnd) break;
+    cursor = winEnd - overlapSec;
+  }
+  return chunks.length > 0 ? chunks : [segments];
+}
+
 export async function selectHighlightsWithGemini(params: {
   segments: TranscriptSegment[];
   videoDuration: number;
   requestedCount: number;
+  minClipDuration?: number;
+  maxClipDuration?: number;
+  sceneTimestamps?: number[];
+  timelineFrames?: Array<{ time: number; framePath: string }>;
   videoTitle?: string;
-}): Promise<HighlightCandidate[]> {
-  const { segments, videoDuration, requestedCount, videoTitle } = params;
+}): Promise<{ highlights: HighlightCandidate[]; availabilityNotice?: string }> {
+  const {
+    segments,
+    videoDuration,
+    requestedCount,
+    minClipDuration = 30,
+    maxClipDuration = 45,
+    sceneTimestamps = [],
+    timelineFrames = [],
+    videoTitle,
+  } = params;
 
   if (segments.length === 0) {
     throw new Error('No spoken dialogue was detected in this video, so AI highlights could not be extracted.');
   }
 
-  const compactTranscript = buildCompactTranscript(segments);
-
+  const safeMin = Math.max(10, Math.min(60, Math.round(minClipDuration)));
+  const safeMax = Math.max(safeMin + 5, Math.min(90, Math.round(maxClipDuration)));
   const minClip =
-    videoDuration < 30
+    videoDuration < safeMin
       ? Math.max(5, Math.floor(videoDuration))
-      : requestedCount >= 15 && videoDuration < requestedCount * 30
-        ? 24
-        : 30;
-  const maxClip = videoDuration < 30 ? Math.floor(videoDuration) : 45;
+      : requestedCount >= 15 && videoDuration < requestedCount * safeMin
+        ? Math.max(18, safeMin - 6)
+        : safeMin;
+  const maxClip = videoDuration < safeMin ? Math.floor(videoDuration) : safeMax;
   const maxPossibleNonOverlapping = Math.max(1, Math.floor(videoDuration / minClip));
   const targetCount = Math.min(requestedCount, maxPossibleNonOverlapping);
+
+  const sceneHint =
+    sceneTimestamps.length > 0
+      ? `Detected visual scene transitions (seconds): ${sceneTimestamps.slice(0, 35).join(', ')}.`
+      : '';
+
+  const buildContents = async (promptText: string, includeFrames: boolean) => {
+    if (!includeFrames || timelineFrames.length === 0) return promptText;
+    const parts: Array<{ inlineData: { mimeType: string; data: string } } | { text: string }> = [];
+    for (const f of timelineFrames.slice(0, 6)) {
+      try {
+        const buf = await fs.readFile(f.framePath);
+        parts.push({ text: `Sampled video frame at t=${f.time.toFixed(1)}s:` });
+        parts.push({ inlineData: { mimeType: 'image/jpeg', data: buf.toString('base64') } });
+      } catch {
+        // Ignore unreadable frame
+      }
+    }
+    parts.push({ text: promptText });
+    return parts;
+  };
+
+  type RawHighlightItem = {
+    title: string;
+    hook: string;
+    reason: string;
+    category?: string;
+    viralScore: number;
+    scoreBreakdown?: Partial<ViralScoreBreakdown>;
+    start: number;
+    end: number;
+  };
 
   const requestHighlightBatch = async (
     countNeeded: number,
     transcriptSlice: string,
-    constraintNote: string
-  ): Promise<
-    Array<{
-      title: string;
-      hook: string;
-      reason: string;
-      viralScore: number;
-      start: number;
-      end: number;
-    }>
-  > => {
-    const prompt = `You are an expert viral short-form video editor (YouTube Shorts, Instagram Reels, MrBeast & fast-paced creator content).
-Analyze the video transcript${videoTitle ? ` titled "${videoTitle}"` : ''} (total duration: ${videoDuration.toFixed(1)}s / ${formatSec(videoDuration)}).
+    constraintNote: string,
+    includeFrames = true
+  ): Promise<RawHighlightItem[]> => {
+    const prompt = `You are a Viral Moment Intelligence Engine analyzing the COMPLETE source video${videoTitle ? ` titled "${videoTitle}"` : ''} (total duration: ${videoDuration.toFixed(1)}s / ${formatSec(videoDuration)}).
+${sceneHint}
 
 TASK:
-Select ${countNeeded} high-retention, viral, exciting, funny, dramatic, or surprising moments for vertical Shorts.
+Analyze the ENTIRE timeline (beginning, middle, and ending — NEVER pick clips only from the start) and select ${countNeeded} non-overlapping high-retention moments for vertical Shorts.
+
+EVALUATION CRITERIA (score 0-100 as AI-estimated viral potential):
+- hookStrength, emotionalIntensity, entertainmentValue, dialogueQuality, visualInterest, unexpectedMoments, shareability, contextCompleteness, retentionPotential.
 
 STRICT RULES:
-1. Return AT LEAST ${countNeeded} distinct clips (unless the transcript truly lacks enough duration).
-2. Each clip MUST be between ${minClip} and ${maxClip} seconds long (ideal sweet spot: 30–42 seconds).
-3. Clips MUST NOT overlap or repeat the same scene/topic. Spread selections across the entire video timeline.
-4. Start on a strong hook / reaction / challenge setup and end on a clear payoff or punchline.
-5. Use exact timestamps within [0, ${videoDuration.toFixed(1)}].
-${constraintNote}
-6. Return JSON matching: {"highlights":[{"title":"...","hook":"...","reason":"...","viralScore":90,"start":12.5,"end":46.0}]}.
+1. Return up to ${countNeeded} distinct moments spread across the entire timeline.
+2. Each clip MUST be between ${minClip} and ${maxClip} seconds long.
+3. Clips MUST start cleanly on an engaging hook / complete sentence and end on a meaningful payoff (never cut mid-sentence).
+4. Avoid silent gaps, repetitive moments, or overlapping timestamps.
+5. ${constraintNote}
+6. Return JSON matching the schema.
 
 TRANSCRIPT:
 ${transcriptSlice}`;
 
     let rawJson: string;
     try {
+      const contents = await buildContents(prompt, includeFrames);
       rawJson = await generateWithGeminiFallback({
-        contents: prompt,
+        contents,
         config: {
           responseMimeType: 'application/json',
           responseSchema: {
@@ -282,7 +417,22 @@ ${transcriptSlice}`;
                     title: { type: Type.STRING },
                     hook: { type: Type.STRING },
                     reason: { type: Type.STRING },
+                    category: { type: Type.STRING },
                     viralScore: { type: Type.NUMBER },
+                    scoreBreakdown: {
+                      type: Type.OBJECT,
+                      properties: {
+                        hookStrength: { type: Type.NUMBER },
+                        emotionalIntensity: { type: Type.NUMBER },
+                        entertainmentValue: { type: Type.NUMBER },
+                        dialogueQuality: { type: Type.NUMBER },
+                        visualInterest: { type: Type.NUMBER },
+                        unexpectedMoments: { type: Type.NUMBER },
+                        shareability: { type: Type.NUMBER },
+                        contextCompleteness: { type: Type.NUMBER },
+                        retentionPotential: { type: Type.NUMBER },
+                      },
+                    },
                     start: { type: Type.NUMBER },
                     end: { type: Type.NUMBER },
                   },
@@ -297,82 +447,76 @@ ${transcriptSlice}`;
     } catch (geminiErr) {
       const info = classifyGeminiError(geminiErr);
       if (info.transient && config.groqApiKey && !config.groqApiKey.startsWith('your_')) {
-        rawJson = await callGroqJsonFallback(prompt);
+        rawJson = await callGroqJsonFallback(
+          `${prompt}\nReturn JSON: {"highlights":[{"title":"...","hook":"...","reason":"...","category":"Emotional","viralScore":90,"start":12.5,"end":46.0}]}`
+        );
       } else {
         throw geminiErr;
       }
     }
 
-    const parsed = JSON.parse(rawJson || '{}') as {
-      highlights?: Array<{
-        title: string;
-        hook: string;
-        reason: string;
-        viralScore: number;
-        start: number;
-        end: number;
-      }>;
-    };
+    const parsed = JSON.parse(rawJson || '{}') as { highlights?: RawHighlightItem[] };
     return parsed.highlights ?? [];
   };
 
-  const validated: HighlightCandidate[] = [];
-  const ingestRaw = (
-    items: Array<{
-      title: string;
-      hook: string;
-      reason: string;
-      viralScore: number;
-      start: number;
-      end: number;
-    }>
-  ) => {
+  const candidates: HighlightCandidate[] = [];
+  const ingestRaw = (items: RawHighlightItem[]) => {
     for (const item of items) {
-      if (validated.length >= targetCount) break;
-
       let start = Math.max(0, Number(item.start));
       let end = Math.min(videoDuration, Number(item.end));
       if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
 
-      let dur = end - start;
-      if (dur < minClip) {
-        const needed = minClip - dur;
-        end = Math.min(videoDuration, end + needed);
-        dur = end - start;
-        if (dur < minClip) {
-          start = Math.max(0, end - minClip);
-        }
-      } else if (dur > maxClip) {
-        end = start + 38;
-      }
+      const snapped = snapToSegmentBoundaries(start, end, segments, videoDuration, minClip, maxClip);
+      start = snapped.start;
+      end = snapped.end;
 
-      const overlaps = validated.some((v) => intervalsOverlap(start, end, v.start, v.end));
+      const overlaps = candidates.some((v) => intervalsOverlap(start, end, v.start, v.end));
       if (overlaps) continue;
 
-      validated.push({
-        index: validated.length + 1,
-        title: (item.title || '').trim() || `Highlight #${validated.length + 1}`,
+      const score = Math.min(99, Math.max(55, Math.round(item.viralScore || 84)));
+      candidates.push({
+        index: candidates.length + 1,
+        title: (item.title || '').trim() || `Highlight #${candidates.length + 1}`,
         hook: (item.hook || '').trim(),
         reason: (item.reason || '').trim(),
-        viralScore: Math.min(99, Math.max(65, Math.round(item.viralScore || 86))),
-        start: Number(start.toFixed(2)),
-        end: Number(end.toFixed(2)),
+        category: (item.category || '').trim() || 'High Retention',
+        viralScore: score,
+        scoreBreakdown: normalizeBreakdown(item.scoreBreakdown, score),
+        start,
+        end,
       });
     }
   };
 
-  const firstBatch = await requestHighlightBatch(
-    targetCount,
-    compactTranscript,
-    'Cover the beginning, middle, and climax evenly so you reach the full requested clip count.'
-  );
-  ingestRaw(firstBatch);
+  const timelineChunks = buildTimelineChunks(segments);
+  if (timelineChunks.length === 1) {
+    const firstBatch = await requestHighlightBatch(
+      targetCount,
+      buildCompactTranscript(timelineChunks[0]),
+      'Cover the beginning, middle, and climax evenly so you reach the full requested clip count.',
+      true
+    );
+    ingestRaw(firstBatch);
+  } else {
+    // Analyze overlapping chunks across the entire long video, then rank globally
+    const perChunkTarget = Math.max(2, Math.ceil((targetCount + 2) / timelineChunks.length));
+    for (let ci = 0; ci < timelineChunks.length; ci++) {
+      const chunkSegs = timelineChunks[ci];
+      const chunkBatch = await requestHighlightBatch(
+        perChunkTarget,
+        buildCompactTranscript(chunkSegs),
+        `This is timeline segment ${ci + 1} of ${timelineChunks.length} (${chunkSegs[0].start.toFixed(0)}s–${chunkSegs[chunkSegs.length - 1].end.toFixed(0)}s). Pick the strongest non-overlapping moments in this range.`,
+        ci === 0
+      );
+      ingestRaw(chunkBatch);
+    }
+  }
 
-  // If requesting many clips (e.g. 20 Shorts) and pass 1 returned fewer, run 1 quick gap-fill pass
-  if (validated.length < targetCount) {
-    const gaps = findUncoveredRanges(validated, videoDuration, minClip);
+  // Gap-fill pass if fewer than requested moments were found
+  if (candidates.length < targetCount) {
+    const gaps = findUncoveredRanges(candidates, videoDuration, minClip);
     if (gaps.length > 0) {
-      const remaining = targetCount - validated.length;
+      const remaining = targetCount - candidates.length;
       const gapSegments = segments.filter((s) =>
         gaps.some((g) => s.end > g.start && s.start < g.end)
       );
@@ -382,21 +526,189 @@ ${transcriptSlice}`;
           const extra = await requestHighlightBatch(
             remaining,
             buildCompactTranscript(gapSegments),
-            `ONLY pick timestamps inside these uncovered ranges: ${gapList}.`
+            `ONLY pick timestamps inside these uncovered ranges: ${gapList}.`,
+            false
           );
           ingestRaw(extra);
         } catch {
-          // Keep validated highlights from pass 1 if gap-fill fails
+          // Keep candidates found so far
         }
       }
     }
   }
 
-  if (validated.length === 0) {
+  if (candidates.length === 0) {
     throw new Error('AI could not identify valid non-overlapping highlight segments from this video.');
   }
 
-  return validated.map((v, idx) => ({ ...v, index: idx + 1 }));
+  // Rank highest-to-lowest AI viral potential so Short 1 is #1 ranked moment
+  const ranked = [...candidates]
+    .sort((a, b) => b.viralScore - a.viralScore)
+    .slice(0, targetCount)
+    .map((v, idx) => ({ ...v, index: idx + 1 }));
+
+  const availabilityNotice =
+    ranked.length < requestedCount
+      ? `Generated ${ranked.length} of ${requestedCount} requested Shorts because the source duration (${videoDuration.toFixed(0)}s) only supports ${ranked.length} non-overlapping ${minClip}–${maxClip}s moments.`
+      : undefined;
+
+  return { highlights: ranked, availabilityNotice };
+}
+
+/**
+ * Independently selects 4-6 high-impact punchy moments across the ENTIRE video
+ * for the <= 30-second "AI Ultimate Viral Compilation – Bonus Video".
+ */
+export async function selectCompilationMomentsWithGemini(params: {
+  segments: TranscriptSegment[];
+  videoDuration: number;
+  sceneTimestamps?: number[];
+  videoTitle?: string;
+}): Promise<{
+  viralScore: number;
+  scoreBreakdown: ViralScoreBreakdown;
+  reason: string;
+  moments: CompilationMoment[];
+  insufficientMaterialNote?: string;
+}> {
+  const { segments, videoDuration, sceneTimestamps = [], videoTitle } = params;
+  const compactTranscript = buildCompactTranscript(segments);
+  const sceneHint =
+    sceneTimestamps.length > 0
+      ? `Scene transitions (seconds): ${sceneTimestamps.slice(0, 30).join(', ')}.`
+      : '';
+
+  const prompt = `You are creating the "AI Ultimate Viral Compilation – Bonus Video" from the COMPLETE source video${videoTitle ? ` titled "${videoTitle}"` : ''} (duration: ${videoDuration.toFixed(1)}s).
+${sceneHint}
+
+TASK:
+Independently analyze the ENTIRE transcript and select 4 to 6 short, high-impact moments (each 4.0 to 7.5 seconds long) that combine into ONE cohesive, fast-paced 24–30 second highlight trailer!
+HARD RULES:
+1. Total combined duration of all selected moments MUST NOT exceed 30.0 seconds (aim for 26–29.5s).
+2. Moments must be distinct and drawn from DIFFERENT parts of the video (beginning, middle, climax) — do NOT repeat one scene.
+3. Prioritize the strongest opening hook first, followed by emotional, funny, surprising, or dramatic peaks, ending on a strong punchline.
+4. Keep complete phrases so dialogue makes sense.
+5. If the source lacks enough strong moments for ~25-30s, set insufficientMaterialNote honestly rather than padding weak content.
+
+TRANSCRIPT:
+${compactTranscript}`;
+
+  let parsed: {
+    viralScore?: number;
+    scoreBreakdown?: Partial<ViralScoreBreakdown>;
+    reason?: string;
+    insufficientMaterialNote?: string;
+    moments?: Array<{ start: number; end: number; reason?: string }>;
+  } = {};
+
+  try {
+    const rawJson = await generateWithGeminiFallback({
+      contents: prompt,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            viralScore: { type: Type.NUMBER },
+            reason: { type: Type.STRING },
+            insufficientMaterialNote: { type: Type.STRING },
+            scoreBreakdown: {
+              type: Type.OBJECT,
+              properties: {
+                hookStrength: { type: Type.NUMBER },
+                emotionalIntensity: { type: Type.NUMBER },
+                entertainmentValue: { type: Type.NUMBER },
+                dialogueQuality: { type: Type.NUMBER },
+                visualInterest: { type: Type.NUMBER },
+                unexpectedMoments: { type: Type.NUMBER },
+                shareability: { type: Type.NUMBER },
+                contextCompleteness: { type: Type.NUMBER },
+                retentionPotential: { type: Type.NUMBER },
+              },
+            },
+            moments: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  start: { type: Type.NUMBER },
+                  end: { type: Type.NUMBER },
+                  reason: { type: Type.STRING },
+                },
+                required: ['start', 'end', 'reason'],
+              },
+            },
+          },
+          required: ['viralScore', 'reason', 'moments'],
+        },
+      },
+    });
+    parsed = JSON.parse(rawJson || '{}');
+  } catch {
+    // Fallback below will construct moments deterministically from segments across start/middle/end
+  }
+
+  const chosen: CompilationMoment[] = [];
+  let totalDur = 0;
+
+  for (const m of parsed.moments ?? []) {
+    if (totalDur >= 29.2) break;
+    const s = Math.max(0, Number(m.start));
+    let e = Math.min(videoDuration, Number(m.end));
+    if (!Number.isFinite(s) || !Number.isFinite(e) || e - s < 2.0) continue;
+    if (e - s > 8.5) e = s + 7.0;
+    if (totalDur + (e - s) > 30.0) {
+      e = s + (30.0 - totalDur);
+    }
+    if (e - s < 2.2) continue;
+
+    const overlaps = chosen.some((c) => Math.min(c.end, e) - Math.max(c.start, s) > 1.5);
+    if (overlaps) continue;
+
+    chosen.push({
+      start: Number(s.toFixed(2)),
+      end: Number(e.toFixed(2)),
+      reason: (m.reason || '').trim() || 'High-impact compilation highlight',
+    });
+    totalDur += e - s;
+  }
+
+  // Deterministic spread fallback if Gemini failed or returned < 2 moments
+  if (chosen.length === 0 && segments.length > 0) {
+    const sampleIndices = [0, Math.floor(segments.length * 0.35), Math.floor(segments.length * 0.68), segments.length - 1];
+    for (const idx of sampleIndices) {
+      if (totalDur >= 28.5) break;
+      const seg = segments[Math.min(segments.length - 1, Math.max(0, idx))];
+      const s = seg.start;
+      const maxTake = Math.min(7.0, 30.0 - totalDur, videoDuration - s);
+      if (maxTake < 2.5) continue;
+      const e = s + maxTake;
+      if (chosen.some((c) => Math.min(c.end, e) - Math.max(c.start, s) > 1.0)) continue;
+      chosen.push({
+        start: Number(s.toFixed(2)),
+        end: Number(e.toFixed(2)),
+        reason: 'Key spoken moment sampled across timeline',
+      });
+      totalDur += maxTake;
+    }
+  }
+
+  const score = clampScore(parsed.viralScore, 91);
+  const insufficientNote =
+    parsed.insufficientMaterialNote?.trim() ||
+    (totalDur < 15
+      ? `Source video only provided ${totalDur.toFixed(1)}s of distinct highlight material (kept under the 30s hard limit without padding weak footage).`
+      : undefined);
+
+  return {
+    viralScore: score,
+    scoreBreakdown: normalizeBreakdown(parsed.scoreBreakdown, score),
+    reason:
+      parsed.reason?.trim() ||
+      'Independently curated multi-moment compilation combining the strongest hooks, emotional reactions, and payoffs across the full video.',
+    moments: chosen,
+    insufficientMaterialNote: insufficientNote,
+  };
 }
 
 /**

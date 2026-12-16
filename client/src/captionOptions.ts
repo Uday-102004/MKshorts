@@ -1,5 +1,10 @@
 import type { CSSProperties } from 'react';
-import type { CaptionStyle, FrameAspectRatio } from './types';
+import type {
+  CaptionAnimSpeed,
+  CaptionFontWeight,
+  CaptionStyle,
+  FrameAspectRatio,
+} from './types';
 
 export const FRAME_ASPECT_OPTIONS: Array<{
   value: FrameAspectRatio;
@@ -39,20 +44,37 @@ export const FRAME_ASPECT_OPTIONS: Array<{
   },
 ];
 
+export const OUTPUT_ASPECT_OPTIONS: Array<{
+  value: FrameAspectRatio;
+  label: string;
+  platformHint: string;
+}> = [
+  { value: '9:16', label: '9:16', platformHint: 'Reels / YouTube Shorts (Recommended)' },
+  { value: '1:1', label: '1:1', platformHint: 'Square social posts' },
+  { value: '4:5', label: '4:5', platformHint: 'Instagram portrait feed' },
+  { value: '16:9', label: '16:9', platformHint: 'YouTube landscape' },
+  { value: '4:3', label: '4:3', platformHint: 'Classic landscape' },
+];
+
 export const CAPTION_STYLES: Array<{
   value: CaptionStyle;
   label: string;
   desc: string;
 }> = [
   {
-    value: 'viral',
-    label: 'Viral Shorts Style',
-    desc: 'Word-by-word highlight + emojis',
+    value: 'karaoke',
+    label: 'Karaoke Highlight',
+    desc: 'Scrolling progressive word-by-word highlight',
   },
   {
-    value: 'karaoke_box',
-    label: 'Highlight Box',
-    desc: 'Word highlight on dark pill bar',
+    value: 'viral',
+    label: 'Viral Shorts',
+    desc: 'Word highlight + expressive emojis',
+  },
+  {
+    value: 'word_pop',
+    label: 'Word-by-Word Pop',
+    desc: 'Rapid single-word pop animation',
   },
   {
     value: 'bold',
@@ -62,17 +84,12 @@ export const CAPTION_STYLES: Array<{
   {
     value: 'neon',
     label: 'Neon Glow',
-    desc: 'Glowing colored border effect',
-  },
-  {
-    value: 'outlined',
-    label: 'Comic Outline',
-    desc: 'Thick heavy stroke + pop',
+    desc: 'Glowing neon border highlight',
   },
   {
     value: 'clean',
-    label: 'Clean Pill',
-    desc: 'Crisp dark subtitle bar',
+    label: 'Clean Subtitle',
+    desc: 'Crisp dark pill subtitle bar',
   },
   {
     value: 'typewriter',
@@ -82,7 +99,7 @@ export const CAPTION_STYLES: Array<{
   {
     value: 'minimal',
     label: 'Minimal',
-    desc: 'Subtle clean caption text',
+    desc: 'Subtle clean lower-third text',
   },
   {
     value: 'none',
@@ -101,6 +118,34 @@ export const CAPTION_COLOR_PRESETS: Array<{ name: string; hex: string }> = [
   { name: 'Coral Orange', hex: '#FF6B35' },
 ];
 
+export const CAPTION_BG_PRESETS: Array<{ name: string; hex: string }> = [
+  { name: 'Midnight', hex: '#11121D' },
+  { name: 'Pure Black', hex: '#000000' },
+  { name: 'Deep Violet', hex: '#2E1065' },
+  { name: 'Slate Blue', hex: '#0F172A' },
+];
+
+export const CAPTION_FONT_OPTIONS: string[] = [
+  'Segoe UI',
+  'Arial',
+  'DejaVu Sans',
+  'Nirmala UI',
+  'Georgia',
+  'Impact',
+];
+
+export const CAPTION_FONT_WEIGHTS: Array<{ value: CaptionFontWeight; label: string }> = [
+  { value: 'normal', label: 'Regular' },
+  { value: 'bold', label: 'Bold' },
+  { value: 'black', label: 'Extra Bold' },
+];
+
+export const CAPTION_ANIM_SPEEDS: Array<{ value: CaptionAnimSpeed; label: string }> = [
+  { value: 'slow', label: 'Smooth' },
+  { value: 'normal', label: 'Balanced' },
+  { value: 'fast', label: 'Snappy' },
+];
+
 export const CAPTION_POSITION_PRESETS: Array<{ label: string; yPercent: number }> = [
   { label: 'Top', yPercent: 16 },
   { label: 'Upper', yPercent: 32 },
@@ -111,56 +156,72 @@ export const CAPTION_POSITION_PRESETS: Array<{ label: string; yPercent: number }
 
 export function getCaptionPreviewStyle(
   style: CaptionStyle,
-  color: string
+  color: string,
+  bgColor = '#11121D',
+  fontWeight: CaptionFontWeight = 'bold',
+  fontFamily = 'Segoe UI'
 ): { className: string; inlineStyle: CSSProperties } {
   const safeColor = color || '#FFE600';
+  const weightNum = fontWeight === 'normal' ? 500 : fontWeight === 'black' ? 900 : 700;
+
   switch (style) {
+    case 'karaoke':
     case 'viral':
       return {
-        className: 'font-extrabold drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]',
-        inlineStyle: { color: safeColor === '#FFFFFF' ? '#FFE600' : safeColor },
+        className: 'drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]',
+        inlineStyle: {
+          color: safeColor === '#FFFFFF' ? '#FFE600' : safeColor,
+          fontWeight: weightNum,
+          fontFamily,
+        },
       };
-    case 'karaoke_box':
-      return {
-        className: 'rounded-md bg-black/85 px-2.5 py-0.5 font-bold shadow',
-        inlineStyle: { color: safeColor },
-      };
+    case 'word_pop':
     case 'bold':
       return {
-        className: 'font-black uppercase tracking-wide drop-shadow-[0_2px_5px_rgba(0,0,0,0.95)]',
-        inlineStyle: { color: safeColor },
+        className: 'uppercase tracking-wide drop-shadow-[0_2px_5px_rgba(0,0,0,0.95)]',
+        inlineStyle: {
+          color: safeColor,
+          fontWeight: 900,
+          fontFamily,
+        },
       };
     case 'neon':
       return {
-        className: 'font-extrabold uppercase tracking-wide text-white',
+        className: 'uppercase tracking-wide text-white',
         inlineStyle: {
+          fontWeight: weightNum,
+          fontFamily,
           textShadow: `0 0 8px ${safeColor}, 0 0 16px ${safeColor}`,
-        },
-      };
-    case 'outlined':
-      return {
-        className: 'font-black uppercase tracking-wide',
-        inlineStyle: {
-          color: safeColor,
-          WebkitTextStroke: '1px #000000',
-          textShadow: '0 2px 4px rgba(0,0,0,0.95)',
         },
       };
     case 'clean':
       return {
-        className: 'rounded bg-black/80 px-2 py-0.5 font-semibold',
-        inlineStyle: { color: safeColor },
+        className: 'rounded px-2.5 py-0.5',
+        inlineStyle: {
+          color: safeColor,
+          backgroundColor: `${bgColor}D9`,
+          fontWeight: weightNum,
+          fontFamily,
+        },
       };
     case 'typewriter':
       return {
-        className: 'font-semibold tracking-tight drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]',
-        inlineStyle: { color: safeColor },
+        className: 'tracking-tight drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]',
+        inlineStyle: {
+          color: safeColor,
+          fontWeight: weightNum,
+          fontFamily,
+        },
       };
     case 'minimal':
     default:
       return {
-        className: 'font-normal drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]',
-        inlineStyle: { color: safeColor },
+        className: 'drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]',
+        inlineStyle: {
+          color: safeColor,
+          fontWeight: weightNum,
+          fontFamily,
+        },
       };
   }
 }

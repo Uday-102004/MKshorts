@@ -6,8 +6,8 @@ import {
   subscribeToJobEvents,
 } from './api';
 import { ProcessingStatus } from './components/ProcessingStatus';
+import { ResultsDashboard } from './components/ResultsDashboard';
 import { SettingsSection } from './components/SettingsSection';
-import { ShortsGrid } from './components/ShortsGrid';
 import { VideoInputSection } from './components/VideoInputSection';
 import type {
   GeneratedShort,
@@ -34,11 +34,22 @@ export function App() {
   const [settings, setSettings] = useState<VideoSettings>({
     quality: 'max',
     frameAspect: '4:5',
+    framingMode: 'smart_center',
+    manualFocalX: 0.5,
+    manualFocalY: 0.45,
+    minClipDuration: 30,
+    maxClipDuration: 45,
     spokenLanguage: 'en',
     captionLanguage: 'en',
     shortsCount: 5,
-    captionStyle: 'viral',
+    captionStyle: 'karaoke',
     captionColor: '#FFE600',
+    captionBgColor: '#11121D',
+    captionFontFamily: 'Segoe UI',
+    captionFontSize: 64,
+    captionFontWeight: 'bold',
+    captionAnimSpeed: 'normal',
+    captionWordsPerLine: 4,
     captionYPercent: 80,
   });
 
@@ -100,6 +111,9 @@ export function App() {
   const handleShortUpdated = (updatedShort: GeneratedShort) => {
     setActiveJob((prev) => {
       if (!prev) return prev;
+      if (prev.compilationShort && prev.compilationShort.id === updatedShort.id) {
+        return { ...prev, compilationShort: updatedShort };
+      }
       return {
         ...prev,
         shorts: prev.shorts.map((s) => (s.id === updatedShort.id ? updatedShort : s)),
@@ -126,7 +140,7 @@ export function App() {
         <header className="mx-auto mb-10 max-w-3xl text-center">
           <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-violet-500/30 bg-violet-500/10 px-4 py-1.5 text-xs font-semibold uppercase tracking-wider text-violet-200">
             <Sparkles className="h-3.5 w-3.5 text-violet-400" />
-            Automated AI Vertical Video Studio
+            AI Viral Video Intelligence Studio
           </div>
 
           <h1 className="font-display text-3xl font-extrabold tracking-tight text-white sm:text-5xl lg:text-[3.25rem] lg:leading-[1.12]">
@@ -142,8 +156,7 @@ export function App() {
           </div>
 
           <p className="mx-auto mt-4 max-w-2xl text-base text-slate-300 sm:text-lg">
-            Transform your long videos into engaging 9:16 short videos with customizable framing,
-            captions, colors, placement, and smart highlights.
+            Full-video AI timeline analysis, 30s Ultimate Viral Compilation, character-centered smart framing, karaoke captions, 3 vertical thumbnails, and instant social sharing.
           </p>
         </header>
 
@@ -216,10 +229,11 @@ export function App() {
             />
           )}
 
-          {activeJob && activeJob.shorts.length > 0 && (
-            <ShortsGrid
+          {activeJob && (activeJob.shorts.length > 0 || activeJob.compilationShort) && (
+            <ResultsDashboard
               jobId={activeJob.id}
               shorts={activeJob.shorts}
+              compilationShort={activeJob.compilationShort}
               downloadAllUrl={activeJob.downloadAllUrl}
               isStillProcessing={activeJob.status === 'processing'}
               onShortUpdated={handleShortUpdated}

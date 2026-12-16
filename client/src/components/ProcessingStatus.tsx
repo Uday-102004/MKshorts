@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Cpu,
+  Film,
   Loader2,
   Sparkles,
 } from 'lucide-react';
@@ -15,22 +16,28 @@ interface ProcessingStatusProps {
 }
 
 const PIPELINE_STEPS: Array<{ key: JobStage[]; label: string }> = [
-  { key: ['queued', 'acquiring', 'probing'], label: 'Preparing video' },
-  { key: ['transcribing'], label: 'Detecting language & transcribing' },
-  { key: ['analyzing'], label: 'Finding important highlights' },
-  { key: ['translating', 'reframing'], label: 'Generating captions & framing' },
-  { key: ['rendering'], label: 'Rendering final MP4 videos' },
+  { key: ['queued', 'acquiring', 'probing'], label: 'Retrieving & probing video' },
+  { key: ['extracting_audio', 'transcribing'], label: 'Extracting audio & transcribing' },
+  { key: ['scene_detecting', 'analyzing'], label: 'Detecting scenes & ranking moments' },
+  { key: ['translating', 'tracking', 'reframing'], label: 'Tracking characters & captions' },
+  { key: ['rendering'], label: 'Rendering individual Shorts' },
+  { key: ['compiling', 'thumbnails'], label: '30s Bonus & thumbnails' },
 ];
 
 const STAGE_ORDER: JobStage[] = [
   'queued',
   'acquiring',
   'probing',
+  'extracting_audio',
   'transcribing',
+  'scene_detecting',
   'analyzing',
   'translating',
+  'tracking',
   'reframing',
   'rendering',
+  'compiling',
+  'thumbnails',
   'completed',
 ];
 
@@ -97,6 +104,12 @@ export const ProcessingStatus: React.FC<ProcessingStatusProps> = ({
               Spoken: {job.detectedLanguage}
             </span>
           )}
+          {typeof job.sceneCount === 'number' && job.sceneCount > 0 && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-violet-500/30 bg-violet-500/10 px-3 py-1 text-xs font-medium text-violet-200">
+              <Film className="h-3 w-3" />
+              {job.sceneCount} scenes detected
+            </span>
+          )}
           {job.sourceInfo && (
             <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs font-medium text-slate-300">
               <Cpu className="h-3 w-3" />
@@ -106,16 +119,15 @@ export const ProcessingStatus: React.FC<ProcessingStatusProps> = ({
         </div>
       </div>
 
-      {/* Real Progress Bar */}
       {!isError && (
         <div className="mb-6">
           <div className="mb-2 flex items-center justify-between text-xs font-medium text-slate-400">
             <span>
               {job.status === 'completed'
-                ? `Completed ${job.completedShortsCount} Short${job.completedShortsCount === 1 ? '' : 's'}`
+                ? `Completed ${job.completedShortsCount} Short${job.completedShortsCount === 1 ? '' : 's'}${job.compilationShort ? ' + 1 Bonus 30s Compilation' : ''}`
                 : job.completedShortsCount > 0
                   ? `Rendered ${job.completedShortsCount} of ${job.totalShortsCount} Shorts`
-                  : 'Pipeline active'}
+                  : 'Intelligence pipeline active'}
             </span>
             <span className="text-white">{job.progress}%</span>
           </div>
@@ -129,15 +141,14 @@ export const ProcessingStatus: React.FC<ProcessingStatusProps> = ({
         </div>
       )}
 
-      {/* Stage Checklist */}
       {!isError && (
-        <div className="grid gap-2.5 sm:grid-cols-5">
+        <div className="grid gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
           {PIPELINE_STEPS.map((step, idx) => {
             const state = getStepStatus(step.key, job.stage, job.status);
             return (
               <div
                 key={idx}
-                className={`flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-xs font-medium transition-all ${
+                className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-medium transition-all ${
                   state === 'done'
                     ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
                     : state === 'active'
@@ -161,7 +172,13 @@ export const ProcessingStatus: React.FC<ProcessingStatusProps> = ({
         </div>
       )}
 
-      {/* Error Banner */}
+      {(job.availabilityNotice || job.compilationNotice) && !isError && (
+        <div className="mt-4 space-y-1.5 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-100">
+          {job.availabilityNotice && <p>{job.availabilityNotice}</p>}
+          {job.compilationNotice && <p>{job.compilationNotice}</p>}
+        </div>
+      )}
+
       {isError && (
         <div className="mt-2 flex flex-col items-start justify-between gap-4 rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 sm:flex-row sm:items-center">
           <p className="text-sm text-rose-200">{errorText}</p>
