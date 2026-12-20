@@ -17,6 +17,7 @@ import {
 } from './jobs/jobStore.js';
 import {
   changeShortOutputAspect,
+  recolorShortClip,
   reframeShortClip,
   regenerateShortSocial,
   regenerateShortThumbnails,
@@ -24,7 +25,6 @@ import {
   runShortsPipeline,
 } from './services/pipelineService.js';
 import { normalizeHexColor } from './services/subtitleService.js';
-import { fetchYouTubeMetadata } from './services/youtubeService.js';
 import {
   AUTH_COOKIE_NAME,
   getUserFromCookie,
@@ -195,24 +195,6 @@ app.post('/api/auth/reset-password', async (req: Request, res: Response) => {
   }
 });
 
-app.post('/api/youtube/validate', async (req: Request, res: Response) => {
-  const url = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
-  if (!url) {
-    res.status(400).json({ error: 'Please paste a YouTube video URL.' });
-    return;
-  }
-
-  try {
-    const metadata = await fetchYouTubeMetadata(url);
-    res.json({ valid: true, metadata });
-  } catch (err) {
-    res.status(400).json({
-      valid: false,
-      error: err instanceof Error ? err.message : 'Invalid YouTube URL.',
-    });
-  }
-});
-
 app.post('/api/upload', upload.single('video'), (req: Request, res: Response) => {
   if (!req.file) {
     res.status(400).json({ error: 'No video file was uploaded.' });
@@ -260,35 +242,25 @@ const VALID_COUNTS = new Set<number>(SHORTS_COUNTS);
 
 app.post('/api/jobs', (req: Request, res: Response) => {
   const body = req.body as Partial<GenerateJobRequest>;
-  const inputMethod = body.inputMethod;
 
-  if (inputMethod !== 'youtube' && inputMethod !== 'upload') {
-    res.status(400).json({ error: 'Input method must be either "youtube" or "upload".' });
+  if (!body.uploadId || !uploadRegistry.has(body.uploadId)) {
+    res.status(400).json({ error: 'Uploaded video not found or expired. Please upload the video again.' });
     return;
   }
-
-  let uploadedEntry: { filePath: string; originalName: string; sizeBytes: number } | undefined;
-  if (inputMethod === 'youtube') {
-    if (!body.youtubeUrl || typeof body.youtubeUrl !== 'string' || !body.youtubeUrl.trim()) {
-      res.status(400).json({ error: 'Please provide a valid YouTube URL.' });
-      return;
-    }
-  } else {
-    if (!body.uploadId || !uploadRegistry.has(body.uploadId)) {
-      res.status(400).json({ error: 'Uploaded video not found or expired. Please upload the video again.' });
-      return;
-    }
-    uploadedEntry = uploadRegistry.get(body.uploadId);
-    if (!uploadedEntry || !existsSync(uploadedEntry.filePath)) {
-      res.status(400).json({ error: 'Uploaded video file is missing on disk. Please upload again.' });
-      return;
-    }
-    uploadRegistry.delete(body.uploadId);
+  const uploadedEntry = uploadRegistry.get(body.uploadId);
+  if (!uploadedEntry || !existsSync(uploadedEntry.filePath)) {
+    res.status(400).json({ error: 'Uploaded video file is missing on disk. Please upload again.' });
+    return;
   }
+  uploadRegistry.delete(body.uploadId);
 
   const quality: VideoQuality = body.quality && VALID_QUALITIES.has(body.quality) ? body.quality : 'max';
   const frameAspect: FrameAspectRatio =
     body.frameAspect && VALID_ASPECTS.has(body.frameAspect) ? body.frameAspect : '4:5';
+  const videoBgColor = normalizeHexColor(
+    typeof body.videoBgColor === 'string' ? body.videoBgColor : undefined,
+    '#000000'
+  );
   const framingMode: FramingMode =
     body.framingMode && VALID_FRAMING_MODES.has(body.framingMode)
       ? body.framingMode
@@ -360,11 +332,11 @@ app.post('/api/jobs', (req: Request, res: Response) => {
   const job = createJobRecord(jobId, shortsCount);
 
   const normalizedReq: GenerateJobRequest = {
-    inputMethod,
-    youtubeUrl: body.youtubeUrl?.trim(),
+    inputMethod: 'upload',
     uploadId: body.uploadId,
     quality,
     frameAspect,
+    videoBgColor,
     framingMode,
     manualFocalX,
     manualFocalY,
@@ -603,6 +575,25 @@ app.post('/api/jobs/:id/shorts/:shortId/aspect', async (req: Request, res: Respo
   } catch (err) {
     res.status(400).json({
       error: err instanceof Error ? err.message : 'Failed to render selected aspect ratio.',
+    });
+  }
+});
+
+app.post('/api/jobs/:id/shorts/:shortId/bgcolor', async (req: Request, res: Response) => {
+  const jobId = String(req.params.id);
+  const shortId = String(req.params.shortId);
+  const body = req.body as { videoBgColor?: string };
+  const videoBgColor = normalizeHexColor(
+    typeof body.videoBgColor === 'string' ? body.videoBgColor : undefined,
+    '#000000'
+  );
+
+  try {
+    const short = await recolorShortClip({ jobId, shortId, videoBgColor });
+    res.json({ short, job: getJobState(jobId) });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Failed to update video background color.',
     });
   }
 });

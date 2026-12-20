@@ -6,11 +6,9 @@ import type {
   FrameAspectRatio,
   FramingMode,
   GeneratedShort,
-  InputMethod,
   JobState,
   SystemCapabilities,
   VideoSettings,
-  YouTubeMetadata,
 } from './types';
 
 export async function fetchCurrentUser(): Promise<{
@@ -119,21 +117,6 @@ export async function fetchHealth(): Promise<SystemCapabilities> {
   return data.capabilities;
 }
 
-export async function validateYouTubeUrl(url: string): Promise<YouTubeMetadata> {
-  const res = await fetch('/api/youtube/validate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
-    body: JSON.stringify({ url }),
-  });
-
-  const data = (await res.json()) as { valid?: boolean; metadata?: YouTubeMetadata; error?: string };
-  if (!res.ok || !data.valid || !data.metadata) {
-    throw new Error(data.error || 'Could not validate YouTube URL.');
-  }
-  return data.metadata;
-}
-
 export function uploadVideoWithProgress(
   file: File,
   onProgress: (pct: number, loadedBytes: number, totalBytes: number) => void
@@ -202,9 +185,7 @@ export function uploadVideoWithProgress(
 }
 
 export async function createGenerationJob(params: {
-  inputMethod: InputMethod;
-  youtubeUrl?: string;
-  uploadId?: string;
+  uploadId: string;
   settings: VideoSettings;
 }): Promise<{ jobId: string; job: JobState }> {
   const res = await fetch('/api/jobs', {
@@ -212,11 +193,11 @@ export async function createGenerationJob(params: {
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
     body: JSON.stringify({
-      inputMethod: params.inputMethod,
-      youtubeUrl: params.youtubeUrl,
+      inputMethod: 'upload',
       uploadId: params.uploadId,
       quality: params.settings.quality,
       frameAspect: params.settings.frameAspect,
+      videoBgColor: params.settings.videoBgColor,
       framingMode: params.settings.framingMode,
       manualFocalX: params.settings.manualFocalX,
       manualFocalY: params.settings.manualFocalY,
@@ -309,6 +290,31 @@ export async function changeShortOutputAspect(params: {
   };
   if (!res.ok || !data.short) {
     throw new Error(data.error || 'Failed to render selected aspect ratio.');
+  }
+  return { short: data.short, job: data.job };
+}
+
+export async function changeShortBgColor(params: {
+  jobId: string;
+  shortId: string;
+  videoBgColor: string;
+}): Promise<{ short: GeneratedShort; job?: JobState }> {
+  const res = await fetch(
+    `/api/jobs/${encodeURIComponent(params.jobId)}/shorts/${encodeURIComponent(params.shortId)}/bgcolor`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ videoBgColor: params.videoBgColor }),
+    }
+  );
+  const data = (await res.json()) as {
+    short?: GeneratedShort;
+    job?: JobState;
+    error?: string;
+  };
+  if (!res.ok || !data.short) {
+    throw new Error(data.error || 'Failed to update video background color.');
   }
   return { short: data.short, job: data.job };
 }

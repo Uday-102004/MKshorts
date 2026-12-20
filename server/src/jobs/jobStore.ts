@@ -40,6 +40,7 @@ export interface ShortRenderContext {
   cues: CaptionCue[];
   outPath: string;
   outputAspect: FrameAspectRatio;
+  videoBgColor: string;
   thumbDir: string;
 }
 

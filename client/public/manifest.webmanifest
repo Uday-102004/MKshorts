@@ -1,0 +1,9 @@
+{
+  "name": "AI Viral Video Intelligence Studio",
+  "short_name": "YTShorts AI",
+  "description": "Turn uploaded videos into AI-ranked Shorts with karaoke captions, 3 vertical thumbnails, and instant mobile sharing.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#08080D",
+  "theme_color": "#7C3AED"
+}

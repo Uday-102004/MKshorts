@@ -12,7 +12,6 @@ import type { JobStage, JobState } from '../types';
 interface ProcessingStatusProps {
   job: JobState;
   onReset?: () => void;
-  onSwitchToUpload?: () => void;
 }
 
 const PIPELINE_STEPS: Array<{ key: JobStage[]; label: string }> = [
@@ -65,11 +64,9 @@ function formatDuration(seconds: number): string {
 export const ProcessingStatus: React.FC<ProcessingStatusProps> = ({
   job,
   onReset,
-  onSwitchToUpload,
 }) => {
   const isError = job.status === 'failed' || job.status === 'expired';
   const errorText = job.error || job.message || '';
-  const suggestUploadFallback = /youtube|upload|sign-in|verification|unavailable/i.test(errorText);
 
   return (
     <section className="glow-card rounded-2xl p-5 sm:p-7">
@@ -183,15 +180,6 @@ export const ProcessingStatus: React.FC<ProcessingStatusProps> = ({
         <div className="mt-2 flex flex-col items-start justify-between gap-4 rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 sm:flex-row sm:items-center">
           <p className="text-sm text-rose-200">{errorText}</p>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
-            {suggestUploadFallback && onSwitchToUpload && (
-              <button
-                type="button"
-                onClick={onSwitchToUpload}
-                className="gradient-primary gradient-primary-hover rounded-lg px-4 py-2 text-xs font-semibold text-white shadow-md shadow-violet-600/20 transition hover:brightness-110"
-              >
-                Upload Video Instead
-              </button>
-            )}
             {onReset && (
               <button
                 type="button"

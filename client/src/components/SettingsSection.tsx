@@ -26,6 +26,7 @@ import {
   CAPTION_POSITION_PRESETS,
   CAPTION_STYLES,
   FRAME_ASPECT_OPTIONS,
+  VIDEO_BG_COLOR_PRESETS,
   getCaptionPreviewStyle,
 } from '../captionOptions';
 import {
@@ -232,7 +233,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
             Inner Video Size (Inside 9:16 Frame)
           </span>
           <span className="text-xs text-slate-400">
-            Default output is 9:16 vertical with blurred background fill (other ratios selectable post-render too)
+            Default output is 9:16 vertical with solid background color (no blurry backdrop)
           </span>
         </div>
 
@@ -251,7 +252,10 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
                     : 'border-white/10 bg-[#11121D] text-slate-300 hover:border-white/25 hover:text-white'
                 } disabled:opacity-60`}
               >
-                <div className="mb-2 flex h-10 w-6 items-center justify-center rounded border border-white/20 bg-black/60">
+                <div
+                  className="mb-2 flex h-10 w-6 items-center justify-center rounded border border-white/20"
+                  style={{ backgroundColor: settings.videoBgColor || '#000000' }}
+                >
                   <div
                     className={`rounded-sm border ${
                       active
@@ -265,6 +269,45 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({
               </button>
             );
           })}
+        </div>
+
+        {/* Video Background Color Picker (replaces blurry fill) */}
+        <div className="mt-4 flex flex-col gap-2.5 border-t border-white/10 pt-3.5 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <span className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-300">
+              <Palette className="h-3.5 w-3.5 text-violet-400" />
+              Video Background Color ({settings.videoBgColor})
+            </span>
+            <p className="text-[11px] text-slate-400">
+              Solid clean backdrop behind framed videos — can also be changed after generating each Short.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {VIDEO_BG_COLOR_PRESETS.map((preset) => {
+              const active = settings.videoBgColor.toUpperCase() === preset.hex;
+              return (
+                <button
+                  key={preset.hex}
+                  type="button"
+                  disabled={isGenerating}
+                  title={preset.name}
+                  onClick={() => update('videoBgColor', preset.hex)}
+                  className={`h-7 w-7 rounded-full border-2 transition-transform hover:scale-110 ${
+                    active ? 'scale-110 border-white ring-2 ring-violet-400' : 'border-white/25'
+                  }`}
+                  style={{ backgroundColor: preset.hex }}
+                />
+              );
+            })}
+            <input
+              type="color"
+              disabled={isGenerating}
+              title="Custom Video Background Color"
+              value={settings.videoBgColor}
+              onChange={(e) => update('videoBgColor', e.target.value.toUpperCase())}
+              className="h-7 w-9 cursor-pointer rounded border border-white/20 bg-transparent p-0"
+            />
+          </div>
         </div>
       </div>
 

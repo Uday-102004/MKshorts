@@ -18,16 +18,19 @@ import {
   Loader2,
   Monitor,
   MoveVertical,
+  Palette,
   Pause,
   Play,
   Ratio,
   RefreshCw,
   Share2,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
   Trophy,
 } from 'lucide-react';
 import {
+  changeShortBgColor,
   changeShortOutputAspect,
   reframeGeneratedShort,
   regenerateShortSocial,
@@ -43,6 +46,7 @@ import {
   CAPTION_POSITION_PRESETS,
   CAPTION_STYLES,
   OUTPUT_ASPECT_OPTIONS,
+  VIDEO_BG_COLOR_PRESETS,
   getCaptionPreviewStyle,
 } from '../captionOptions';
 import type {
@@ -188,6 +192,17 @@ const VideoShortCard: React.FC<{
   const [savingRatio, setSavingRatio] = useState(false);
   const [ratioErr, setRatioErr] = useState<string | null>(null);
 
+  // Video background color drawer (post-generation)
+  const [editingBgColor, setEditingBgColor] = useState(false);
+  const [draftVideoBgColor, setDraftVideoBgColor] = useState<string>(short.videoBgColor || '#000000');
+  const [savingBgColor, setSavingBgColor] = useState(false);
+  const [bgColorErr, setBgColorErr] = useState<string | null>(null);
+
+  // Per-card quick social share feedback
+  const [cardSharePlatform, setCardSharePlatform] = useState<SocialPlatform | null>(null);
+  const [cardShareStatus, setCardShareStatus] = useState<string | null>(null);
+  const [cardCopiedKey, setCardCopiedKey] = useState<string | null>(null);
+
   const [cardNotice, setCardNotice] = useState<string | null>(null);
 
   useEffect(() => {
@@ -214,7 +229,8 @@ const VideoShortCard: React.FC<{
     setDraftFramingMode(short.framingMode || 'smart_center');
     setDraftFocalX(short.focalX ?? 0.5);
     setDraftFocalY(short.focalY ?? 0.45);
-  }, [short.framingMode, short.focalX, short.focalY]);
+    setDraftVideoBgColor(short.videoBgColor || '#000000');
+  }, [short.framingMode, short.focalX, short.focalY, short.videoBgColor]);
 
   const togglePlay = () => {
     const vid = videoRef.current;
@@ -310,6 +326,181 @@ const VideoShortCard: React.FC<{
       setRatioErr(err instanceof Error ? err.message : 'Failed to render ratio.');
     } finally {
       setSavingRatio(false);
+    }
+  };
+
+  const handleApplyVideoBgColor = async (hexOverride?: string) => {
+    const nextColor = (hexOverride ?? draftVideoBgColor).toUpperCase();
+    setDraftVideoBgColor(nextColor);
+    setBgColorErr(null);
+    setCardNotice(null);
+    setSavingBgColor(true);
+    try {
+      const { short: updated } = await changeShortBgColor({
+        jobId,
+        shortId: short.id,
+        videoBgColor: nextColor,
+      });
+      onShortUpdated(updated);
+      setEditingBgColor(false);
+      setCardNotice(`Updated video background color to ${nextColor}.`);
+    } catch (err) {
+      setBgColorErr(err instanceof Error ? err.message : 'Failed to update background color.');
+    } finally {
+      setSavingBgColor(false);
+    }
+  };
+
+  const cardSocial: SocialMediaPack = short.social ?? buildDefaultSocialPack(short);
+
+  const getCardPlatformBundle = (platform: SocialPlatform) => {
+    switch (platform) {
+      case 'youtube': {
+        const tags = formatTagsInput(cardSocial.youtube.hashtags);
+        return {
+          title: cardSocial.youtube.title,
+          caption: `${cardSocial.youtube.description}\n\n${tags}`.trim(),
+          tags,
+          fullText: `${cardSocial.youtube.title}\n\n${cardSocial.youtube.description}\n\n${tags}`.trim(),
+        };
+      }
+      case 'instagram': {
+        const tags = formatTagsInput(cardSocial.instagram.hashtags);
+        return {
+          title: short.title,
+          caption: cardSocial.instagram.caption,
+          tags,
+          fullText: `${cardSocial.instagram.caption}\n\n${tags}`.trim(),
+        };
+      }
+      case 'whatsapp':
+        return {
+          title: short.title,
+          caption: cardSocial.whatsapp.message,
+          tags: '',
+          fullText: cardSocial.whatsapp.message,
+        };
+      case 'facebook': {
+        const tags = formatTagsInput(cardSocial.facebook.hashtags);
+        return {
+          title: short.title,
+          caption: cardSocial.facebook.caption,
+          tags,
+          fullText: `${cardSocial.facebook.caption}\n\n${tags}`.trim(),
+        };
+      }
+      case 'telegram':
+        return {
+          title: short.title,
+          caption: cardSocial.telegram.description,
+          tags: '',
+          fullText: cardSocial.telegram.description,
+        };
+      case 'x': {
+        const tags = formatTagsInput(cardSocial.x.hashtags);
+        return {
+          title: short.title,
+          caption: cardSocial.x.text,
+          tags,
+          fullText: `${cardSocial.x.text} ${tags}`.trim(),
+        };
+      }
+    }
+  };
+
+  const handleCardQuickCopy = async (key: string, text: string) => {
+    const ok = await copyTextWithFallback(text);
+    if (ok) {
+      setCardCopiedKey(key);
+      setTimeout(() => setCardCopiedKey((prev) => (prev === key ? null : prev)), 1800);
+    }
+  };
+
+  const handleCardShareClick = async (platform: SocialPlatform) => {
+    setCardSharePlatform(platform);
+    const bundle = getCardPlatformBundle(platform);
+    const copied = await copyTextWithFallback(bundle.fullText);
+    const fileName =
+      short.clipType === 'compilation'
+        ? 'ultimate-viral-compilation-30s.mp4'
+        : `short-${String(short.index).padStart(2, '0')}.mp4`;
+
+    // On phones supporting Web Share with video files, launch native OS Share Sheet for non-YouTube/X or direct mobile sharing
+    if (platform !== 'youtube' && platform !== 'x') {
+      const shareResult = await triggerNativeVideoShare({
+        downloadUrl: short.downloadUrl,
+        fileName,
+        title: bundle.title,
+        text: bundle.fullText,
+      });
+      if (shareResult === 'shared') {
+        setCardShareStatus('Shared video & caption via your phone share sheet!');
+        return;
+      }
+      if (shareResult === 'cancelled') {
+        setCardShareStatus('Share closed — caption & hashtags remain copied to your clipboard.');
+        return;
+      }
+    }
+
+    const encoded = encodeURIComponent(bundle.fullText);
+    const origin = window.location.origin;
+    const isPublicOrigin = !origin.includes('localhost') && !origin.includes('127.0.0.1');
+
+    if (platform === 'youtube') {
+      window.open('https://studio.youtube.com/channel/UC/videos/upload', '_blank', 'noopener,noreferrer');
+      setCardShareStatus(
+        `${copied ? 'YouTube Title, Description & Tags copied! ' : ''}Opened YouTube Studio upload — select your downloaded MP4 and paste below.`
+      );
+    } else if (platform === 'instagram') {
+      window.open('https://www.instagram.com/', '_blank', 'noopener,noreferrer');
+      setCardShareStatus(
+        `${copied ? 'Reel Caption & Hashtags copied! ' : ''}Opened Instagram — upload your downloaded MP4 Reel and paste below.`
+      );
+    } else if (platform === 'whatsapp') {
+      window.open(`https://wa.me/?text=${encoded}`, '_blank', 'noopener,noreferrer');
+      setCardShareStatus('Opened WhatsApp — attach your downloaded MP4 video and send.');
+    } else if (platform === 'facebook') {
+      window.open(
+        isPublicOrigin
+          ? `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(origin)}&quote=${encoded}`
+          : 'https://www.facebook.com/',
+        '_blank',
+        'noopener,noreferrer'
+      );
+      setCardShareStatus(
+        `${copied ? 'Caption & Hashtags copied! ' : ''}Opened Facebook — attach your downloaded MP4 and paste.`
+      );
+    } else if (platform === 'telegram') {
+      window.open(
+        `https://t.me/share/url?url=${encodeURIComponent(isPublicOrigin ? origin : 'https://t.me')}&text=${encoded}`,
+        '_blank',
+        'noopener,noreferrer'
+      );
+      setCardShareStatus('Opened Telegram share — attach your downloaded MP4 video.');
+    } else {
+      window.open(`https://twitter.com/intent/tweet?text=${encoded}`, '_blank', 'noopener,noreferrer');
+      setCardShareStatus('Opened X post composer — attach your downloaded MP4 video.');
+    }
+  };
+
+  const handleNativePhoneShare = async () => {
+    const bundle = getCardPlatformBundle('instagram');
+    await copyTextWithFallback(bundle.fullText);
+    const fileName =
+      short.clipType === 'compilation'
+        ? 'ultimate-viral-compilation-30s.mp4'
+        : `short-${String(short.index).padStart(2, '0')}.mp4`;
+    const result = await triggerNativeVideoShare({
+      downloadUrl: short.downloadUrl,
+      fileName,
+      title: bundle.title,
+      text: bundle.fullText,
+    });
+    if (result === 'shared') {
+      setCardShareStatus('Shared MP4 video & caption via phone share menu!');
+    } else if (result === 'unsupported') {
+      setCardShareStatus('Direct file sharing is not supported in this desktop browser — use Download MP4 + the platform icons below.');
     }
   };
 
@@ -573,9 +764,9 @@ const VideoShortCard: React.FC<{
           <div className="grid grid-cols-2 gap-2 pt-1">
             <button
               type="button"
-              disabled={downloading || savingCaptions || savingFraming || savingRatio}
+              disabled={downloading || savingCaptions || savingFraming || savingRatio || savingBgColor}
               onClick={() => void handleDownloadMp4()}
-              className="gradient-primary gradient-primary-hover inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-semibold text-white shadow-lg shadow-violet-600/20 transition hover:brightness-110 disabled:opacity-60"
+              className="gradient-primary gradient-primary-hover inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-semibold text-white shadow-lg shadow-violet-600/20 transition hover:brightness-110 disabled:opacity-60"
             >
               <Download className="h-3.5 w-3.5" />
               {downloading ? 'Preparing...' : `Download MP4 (${formatSize(short.fileSizeBytes)})`}
@@ -584,23 +775,24 @@ const VideoShortCard: React.FC<{
             <button
               type="button"
               onClick={togglePlay}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-[#08080D] px-3 py-2.5 text-xs font-semibold text-slate-200 transition hover:border-white/30 hover:text-white"
+              className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-[#08080D] px-3 py-2.5 text-xs font-semibold text-slate-200 transition hover:border-white/30 hover:text-white"
             >
               {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
               {isPlaying ? 'Pause' : 'Play Preview'}
             </button>
           </div>
 
-          <div className="grid grid-cols-3 gap-1.5">
+          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
             <button
               type="button"
-              disabled={isStillProcessing || savingCaptions || savingFraming || savingRatio}
+              disabled={isStillProcessing || savingCaptions || savingFraming || savingRatio || savingBgColor}
               onClick={() => {
                 setEditingCaptions((v) => !v);
                 setEditingFraming(false);
                 setEditingRatio(false);
+                setEditingBgColor(false);
               }}
-              className={`inline-flex items-center justify-center gap-1 rounded-xl border px-2 py-2 text-xs font-medium transition ${
+              className={`inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl border px-2 py-2 text-xs font-medium transition ${
                 editingCaptions
                   ? 'border-violet-400 bg-violet-500/20 text-white'
                   : 'border-white/10 bg-[#08080D] text-slate-300 hover:border-violet-400/50 hover:text-white'
@@ -612,13 +804,14 @@ const VideoShortCard: React.FC<{
 
             <button
               type="button"
-              disabled={isStillProcessing || savingCaptions || savingFraming || savingRatio}
+              disabled={isStillProcessing || savingCaptions || savingFraming || savingRatio || savingBgColor}
               onClick={() => {
                 setEditingFraming((v) => !v);
                 setEditingCaptions(false);
                 setEditingRatio(false);
+                setEditingBgColor(false);
               }}
-              className={`inline-flex items-center justify-center gap-1 rounded-xl border px-2 py-2 text-xs font-medium transition ${
+              className={`inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl border px-2 py-2 text-xs font-medium transition ${
                 editingFraming
                   ? 'border-blue-400 bg-blue-500/20 text-white'
                   : 'border-white/10 bg-[#08080D] text-slate-300 hover:border-blue-400/50 hover:text-white'
@@ -630,20 +823,40 @@ const VideoShortCard: React.FC<{
 
             <button
               type="button"
-              disabled={isStillProcessing || savingCaptions || savingFraming || savingRatio}
+              disabled={isStillProcessing || savingCaptions || savingFraming || savingRatio || savingBgColor}
               onClick={() => {
                 setEditingRatio((v) => !v);
                 setEditingCaptions(false);
                 setEditingFraming(false);
+                setEditingBgColor(false);
               }}
-              className={`inline-flex items-center justify-center gap-1 rounded-xl border px-2 py-2 text-xs font-medium transition ${
+              className={`inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl border px-2 py-2 text-xs font-medium transition ${
                 editingRatio
                   ? 'border-emerald-400 bg-emerald-500/20 text-white'
                   : 'border-white/10 bg-[#08080D] text-slate-300 hover:border-emerald-400/50 hover:text-white'
               } disabled:opacity-50`}
             >
               <Ratio className="h-3.5 w-3.5" />
-              Ratio ({currentRatio})
+              {currentRatio}
+            </button>
+
+            <button
+              type="button"
+              disabled={isStillProcessing || savingCaptions || savingFraming || savingRatio || savingBgColor}
+              onClick={() => {
+                setEditingBgColor((v) => !v);
+                setEditingCaptions(false);
+                setEditingFraming(false);
+                setEditingRatio(false);
+              }}
+              className={`inline-flex min-h-[38px] items-center justify-center gap-1 rounded-xl border px-2 py-2 text-xs font-medium transition ${
+                editingBgColor
+                  ? 'border-pink-400 bg-pink-500/20 text-white'
+                  : 'border-white/10 bg-[#08080D] text-slate-300 hover:border-pink-400/50 hover:text-white'
+              } disabled:opacity-50`}
+            >
+              <Palette className="h-3.5 w-3.5" />
+              BG Color
             </button>
           </div>
 
@@ -910,6 +1123,154 @@ const VideoShortCard: React.FC<{
               {ratioErr && <p className="text-xs text-rose-300">{ratioErr}</p>}
             </div>
           )}
+
+          {/* Post-Generation Video Background Color Selector */}
+          {editingBgColor && (
+            <div className="space-y-2.5 rounded-xl border border-pink-500/30 bg-[#08080D] p-3">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-pink-200">
+                  Choose Video Background Color ({draftVideoBgColor})
+                </span>
+                <span className="text-[10px] text-slate-400">Solid fill (no blur)</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {VIDEO_BG_COLOR_PRESETS.map((preset) => (
+                  <button
+                    key={preset.hex}
+                    type="button"
+                    disabled={savingBgColor}
+                    title={preset.name}
+                    onClick={() => void handleApplyVideoBgColor(preset.hex)}
+                    className={`h-7 w-7 rounded-full border-2 transition-transform hover:scale-110 ${
+                      draftVideoBgColor.toUpperCase() === preset.hex
+                        ? 'scale-110 border-white ring-2 ring-pink-400'
+                        : 'border-white/25'
+                    }`}
+                    style={{ backgroundColor: preset.hex }}
+                  />
+                ))}
+                <input
+                  type="color"
+                  disabled={savingBgColor}
+                  value={draftVideoBgColor}
+                  onChange={(e) => setDraftVideoBgColor(e.target.value.toUpperCase())}
+                  className="h-7 w-9 cursor-pointer rounded border border-white/20 bg-transparent p-0"
+                />
+              </div>
+              {bgColorErr && <p className="text-xs text-rose-300">{bgColorErr}</p>}
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={savingBgColor}
+                  onClick={() => void handleApplyVideoBgColor()}
+                  className="gradient-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold text-white disabled:opacity-60"
+                >
+                  {savingBgColor ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+                  {savingBgColor ? 'Rendering Color...' : 'Apply Custom Color'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingBgColor(false)}
+                  className="rounded-lg border border-white/15 px-3 py-2 text-xs text-slate-300"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Share Links Directly Under Every Video */}
+          <div className="space-y-2 border-t border-white/10 pt-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Share Directly
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleNativePhoneShare()}
+                className="inline-flex items-center gap-1 rounded-lg border border-violet-400/35 bg-violet-500/15 px-2.5 py-1 text-[11px] font-semibold text-violet-200 hover:bg-violet-500/25"
+              >
+                <Smartphone className="h-3 w-3" />
+                Phone Share
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              {SOCIAL_PLATFORMS.map((plat) => {
+                const Logo = plat.Logo;
+                const active = cardSharePlatform === plat.id;
+                return (
+                  <button
+                    key={plat.id}
+                    type="button"
+                    onClick={() => void handleCardShareClick(plat.id)}
+                    className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition ${
+                      active
+                        ? 'border-violet-400 bg-violet-500/20 text-white'
+                        : `border-white/10 bg-[#08080D] text-slate-200 ${plat.accentClass}`
+                    }`}
+                  >
+                    <Logo className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{plat.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {cardSharePlatform && (
+              <div className="space-y-2 rounded-xl border border-violet-500/25 bg-[#08080D] p-2.5 text-[11px]">
+                {cardShareStatus && (
+                  <p className="font-medium text-blue-200">{cardShareStatus}</p>
+                )}
+                {(() => {
+                  const bundle = getCardPlatformBundle(cardSharePlatform);
+                  return (
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap gap-1.5">
+                        {cardSharePlatform === 'youtube' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleCardQuickCopy('yt-title', bundle.title)}
+                            className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-[#11121D] px-2 py-1 text-[10px] font-semibold text-white"
+                          >
+                            {cardCopiedKey === 'yt-title' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                            Copy Title
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleCardQuickCopy('cap', bundle.caption)}
+                          className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-[#11121D] px-2 py-1 text-[10px] font-semibold text-violet-200"
+                        >
+                          {cardCopiedKey === 'cap' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                          {cardSharePlatform === 'youtube' ? 'Copy Description' : 'Copy Caption'}
+                        </button>
+                        {bundle.tags && (
+                          <button
+                            type="button"
+                            onClick={() => void handleCardQuickCopy('tags', bundle.tags)}
+                            className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-[#11121D] px-2 py-1 text-[10px] font-semibold text-blue-200"
+                          >
+                            {cardCopiedKey === 'tags' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                            Copy Tags
+                          </button>
+                        )}
+                      </div>
+                      <p className="line-clamp-2 text-[10px] text-slate-300">
+                        {cardSharePlatform === 'youtube' ? `Title: ${bundle.title} — ` : ''}
+                        {bundle.caption}
+                      </p>
+                      {(cardSharePlatform === 'youtube' || cardSharePlatform === 'instagram') && (
+                        <p className="text-[10px] text-slate-400">
+                          Ready in your clipboard — select your downloaded MP4 and paste into {cardSharePlatform === 'youtube' ? 'YouTube Studio' : 'Instagram Reels'} (browsers block external sites from auto-typing into other apps&apos; forms).
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+          </div>
 
           {cardNotice && (
             <p className="text-xs font-medium text-emerald-400">{cardNotice}</p>
@@ -1295,13 +1656,13 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
             </span>
           </div>
 
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex w-full gap-1.5 overflow-x-auto pb-1 sm:w-auto sm:flex-wrap sm:overflow-visible sm:pb-0">
             {allVideos.map((v) => (
               <button
                 key={v.id}
                 type="button"
                 onClick={() => setSelectedShortId(v.id)}
-                className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                className={`shrink-0 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
                   activeVideo.id === v.id
                     ? 'border-violet-400 bg-violet-500/25 text-white'
                     : 'border-white/10 bg-[#08080D] text-slate-400 hover:text-white'

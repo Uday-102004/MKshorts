@@ -2,25 +2,16 @@ FROM node:22-bookworm-slim
 
 ENV PATH="/usr/local/bin:/usr/bin:${PATH}"
 
-# Install modern FFmpeg (with libdav1d + libass), Python 3 + `python` binary, fonts for captions/emojis, and yt-dlp
+# Install modern FFmpeg (with libdav1d + libass) and fonts for captions/emojis
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
-    python3 \
-    python-is-python3 \
-    curl \
     ca-certificates \
     fonts-dejavu-core \
     fonts-noto-color-emoji \
-  && curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp \
-  && chmod a+rx /usr/local/bin/yt-dlp \
-  && ln -sf /usr/bin/python3 /usr/local/bin/python \
   && rm -rf /var/lib/apt/lists/*
 
-# Verify required binaries before running npm install
-RUN command -v python \
-  && python --version \
-  && command -v python3 \
-  && ffmpeg -version
+# Verify FFmpeg before running npm install
+RUN ffmpeg -version
 
 WORKDIR /app
 
@@ -41,7 +32,6 @@ ENV NODE_ENV=production
 ENV PORT=3001
 ENV FFMPEG_PATH=/usr/bin/ffmpeg
 ENV FFPROBE_PATH=/usr/bin/ffprobe
-ENV YTDLP_PATH=/usr/local/bin/yt-dlp
 
 EXPOSE 3001
 

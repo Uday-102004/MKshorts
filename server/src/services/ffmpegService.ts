@@ -139,8 +139,8 @@ const ASPECT_RATIOS: Record<FrameAspectRatio, number> = {
 
 /**
  * Computes genuine output dimensions without upscaling the foreground frame.
- * When outputAspect is '9:16', supports inner frame ratios (9:16 full-bleed, or 4:5 / 1:1 / 4:3 / 16:9 inside blurred 9:16).
- * When outputAspect is '1:1', '4:5', '16:9', or '4:3', produces that true output aspect ratio with subject-centered cropping/fill.
+ * When outputAspect is '9:16', supports inner frame ratios (9:16 full-bleed, or 4:5 / 1:1 / 4:3 / 16:9 inside solid colored 9:16).
+ * When outputAspect is '1:1', '4:5', '16:9', or '4:3', produces that true output aspect ratio with subject-centered cropping/padding.
  */
 export function computeTargetResolution(
   sourceW: number,
@@ -162,16 +162,16 @@ export function computeTargetResolution(
     };
     const capW = tierMaxLongSide[quality] ?? 1080;
 
-    // If trying to output a wide ratio (16:9 / 4:3) from a vertical source, use blurred background fill so heads aren't chopped
-    const needsBlurredFill = outputRatio > sourceRatio + 0.35;
-    if (needsBlurredFill) {
+    // If trying to output a wide ratio (16:9 / 4:3) from a vertical source, pad with solid chosen color so heads aren't chopped
+    const needsPillarFill = outputRatio > sourceRatio + 0.35;
+    if (needsPillarFill) {
       const bgCropW = makeEven(sourceW);
       const bgCropH = Math.min(makeEven(sourceH), makeEven(bgCropW / outputRatio));
       const outW = makeEven(Math.min(bgCropW, capW));
       const outH = makeEven(Math.round(outW / outputRatio));
 
       const fgH = outH;
-      const fgW = makeEven(Math.min(sourceW, Math.round(fgH * sourceRatio)));
+      const fgW = Math.min(outW, makeEven(Math.min(sourceW, Math.round(fgH * sourceRatio))));
       const label = `${outH}p ${outputAspect} (${outW}×${outH})`;
 
       return {
@@ -253,6 +253,7 @@ export function computeTargetResolution(
 
     const outW = fgW;
     const outH = makeEven(outW / outputRatio);
+    const safeFgH = Math.min(outH, fgH);
 
     let tierTag: string;
     if (outW >= 2160) {
@@ -274,7 +275,7 @@ export function computeTargetResolution(
       cropW,
       cropH,
       fgW,
-      fgH,
+      fgH: safeFgH,
       bgCropW,
       bgCropH,
     };
@@ -468,6 +469,14 @@ function buildDynamicCropExpr(
   return `'clip(${expr},0,${maxOffset})'`;
 }
 
+function normalizeFfmpegPadColor(hex?: string): string {
+  const cleaned = (hex || '#000000').trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{6}$/.test(cleaned)) {
+    return `0x${cleaned.toUpperCase()}`;
+  }
+  return '0x000000';
+}
+
 export async function renderShortClip(params: {
   sourcePath: string;
   outPath: string;
@@ -481,6 +490,7 @@ export async function renderShortClip(params: {
   focalY?: number;
   keyframes?: FocalKeyframe[];
   resolution: TargetResolution;
+  videoBgColor?: string;
   onProgress?: (fraction: number) => void;
 }): Promise<void> {
   const {
@@ -496,6 +506,7 @@ export async function renderShortClip(params: {
     focalY = 0.45,
     keyframes,
     resolution,
+    videoBgColor = '#000000',
     onProgress,
   } = params;
 
@@ -542,24 +553,18 @@ export async function renderShortClip(params: {
   const assFilter = assPath ? `ass='${escapeFilterPath(assPath)}'` : '';
 
   if (resolution.use45Frame) {
-    const bgMaxX = Math.max(0, sourceW - resolution.bgCropW);
-    const bgMaxY = Math.max(0, sourceH - resolution.bgCropH);
-    const bgCropX = Math.min(bgMaxX, Math.max(0, Math.round(clampedFocal * sourceW - resolution.bgCropW / 2)));
-    const bgCropY = Math.min(bgMaxY, Math.max(0, Math.round(clampedFocalY * sourceH - resolution.bgCropH / 2)));
-    const tinyW = makeEven(Math.max(64, Math.round(resolution.width / 4)));
-    const tinyH = makeEven(Math.max(112, Math.round(resolution.height / 4)));
+    const padColor = normalizeFfmpegPadColor(videoBgColor);
+    const vfParts = [
+      'setpts=PTS-STARTPTS',
+      `crop=${resolution.cropW}:${resolution.cropH}:${fgCropXExpr}:${fgCropYExpr}`,
+      `scale=${resolution.fgW}:${resolution.fgH}:flags=lanczos`,
+      `pad=${resolution.width}:${resolution.height}:(ow-iw)/2:(oh-ih)/2:color=${padColor}`,
+    ];
+    if (assFilter) vfParts.push(assFilter);
 
-    const composeChain = `[bg][fg]overlay=(W-w)/2:(H-h)/2${assFilter ? `,${assFilter}` : ''}[vout]`;
-    const filterComplex = [
-      `[0:v]setpts=PTS-STARTPTS,split=2[bgsrc][fgsrc]`,
-      `[bgsrc]crop=${resolution.bgCropW}:${resolution.bgCropH}:${bgCropX}:${bgCropY},scale=${tinyW}:${tinyH}:flags=fast_bilinear,boxblur=10:2,eq=brightness=-0.20:saturation=0.85,scale=${resolution.width}:${resolution.height}:flags=bilinear[bg]`,
-      `[fgsrc]crop=${resolution.cropW}:${resolution.cropH}:${fgCropXExpr}:${fgCropYExpr},scale=${resolution.fgW}:${resolution.fgH}:flags=lanczos[fg]`,
-      composeChain,
-    ].join(';');
-
-    args.push('-filter_complex', filterComplex, '-map', '[vout]');
+    args.push('-vf', vfParts.join(','));
     if (hasAudio) {
-      args.push('-map', '0:a', '-af', 'asetpts=PTS-STARTPTS', '-c:a', 'aac', '-b:a', '192k');
+      args.push('-af', 'asetpts=PTS-STARTPTS', '-c:a', 'aac', '-b:a', '192k');
     } else {
       args.push('-an');
     }
@@ -664,6 +669,7 @@ export async function renderCompilationClip(params: {
   sourceH: number;
   hasAudio: boolean;
   resolution: TargetResolution;
+  videoBgColor?: string;
 }): Promise<void> {
   const {
     sourcePath,
@@ -675,6 +681,7 @@ export async function renderCompilationClip(params: {
     sourceH,
     hasAudio,
     resolution,
+    videoBgColor = '#000000',
   } = params;
 
   if (segments.length === 0) {
@@ -701,6 +708,7 @@ export async function renderCompilationClip(params: {
         focalY: seg.focalY,
         keyframes: seg.keyframes,
         resolution,
+        videoBgColor,
       });
       segPaths.push(segPath);
     }

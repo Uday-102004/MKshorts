@@ -91,7 +91,7 @@ export type CaptionStyle =
   | 'outlined'
   | 'none';
 
-export type InputMethod = 'youtube' | 'upload';
+export type InputMethod = 'upload';
 
 export interface LanguageOption {
   code: string;
@@ -237,6 +237,7 @@ export interface GeneratedShort {
   captionStyle: CaptionStyle;
   captionColor: string;
   captionBgColor: string;
+  videoBgColor: string;
   captionFontFamily: string;
   captionFontSize: number;
   captionFontWeight: CaptionFontWeight;
@@ -254,11 +255,11 @@ export interface GeneratedShort {
 }
 
 export interface GenerateJobRequest {
-  inputMethod: InputMethod;
-  youtubeUrl?: string;
-  uploadId?: string;
+  inputMethod?: InputMethod;
+  uploadId: string;
   quality: VideoQuality;
   frameAspect: FrameAspectRatio;
+  videoBgColor: string;
   framingMode: FramingMode;
   manualFocalX?: number;
   manualFocalY?: number;

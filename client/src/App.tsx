@@ -11,20 +11,15 @@ import { SettingsSection } from './components/SettingsSection';
 import { VideoInputSection } from './components/VideoInputSection';
 import type {
   GeneratedShort,
-  InputMethod,
   JobState,
   SystemCapabilities,
   VideoSettings,
-  YouTubeMetadata,
 } from './types';
 
 export function App() {
   const [capabilities, setCapabilities] = useState<SystemCapabilities | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
 
-  const [inputMethod, setInputMethod] = useState<InputMethod>('upload');
-  const [youtubeUrl, setYoutubeUrl] = useState('');
-  const [youtubeMeta, setYoutubeMeta] = useState<YouTubeMetadata | null>(null);
   const [uploadState, setUploadState] = useState<{
     uploadId: string;
     originalName: string;
@@ -34,6 +29,7 @@ export function App() {
   const [settings, setSettings] = useState<VideoSettings>({
     quality: 'max',
     frameAspect: '4:5',
+    videoBgColor: '#000000',
     framingMode: 'smart_center',
     manualFocalX: 0.5,
     manualFocalY: 0.45,
@@ -74,21 +70,17 @@ export function App() {
 
   const isProcessing = activeJob?.status === 'processing';
 
-  const canGenerate =
-    inputMethod === 'youtube'
-      ? youtubeUrl.trim().length > 0
-      : Boolean(uploadState?.uploadId);
+  const canGenerate = Boolean(uploadState?.uploadId);
 
   const handleGenerate = async () => {
+    if (!uploadState?.uploadId) return;
     setSubmitError(null);
     unsubscribeRef.current?.();
     unsubscribeRef.current = null;
 
     try {
       const { jobId, job } = await createGenerationJob({
-        inputMethod,
-        youtubeUrl: inputMethod === 'youtube' ? youtubeUrl.trim() : undefined,
-        uploadId: inputMethod === 'upload' ? uploadState?.uploadId : undefined,
+        uploadId: uploadState.uploadId,
         settings,
       });
 
@@ -186,12 +178,6 @@ export function App() {
         {/* Main Single-Page Studio */}
         <div className="space-y-6">
           <VideoInputSection
-            inputMethod={inputMethod}
-            onInputMethodChange={setInputMethod}
-            youtubeUrl={youtubeUrl}
-            onYoutubeUrlChange={setYoutubeUrl}
-            youtubeMeta={youtubeMeta}
-            onYoutubeMetaChange={setYoutubeMeta}
             uploadState={uploadState}
             onUploadStateChange={setUploadState}
             maxUploadMb={capabilities?.maxUploadMb ?? 2048}
@@ -219,12 +205,6 @@ export function App() {
               onReset={() => {
                 setActiveJob(null);
                 setSubmitError(null);
-              }}
-              onSwitchToUpload={() => {
-                setActiveJob(null);
-                setSubmitError(null);
-                setInputMethod('upload');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
             />
           )}

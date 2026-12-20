@@ -154,6 +154,17 @@ export const CAPTION_POSITION_PRESETS: Array<{ label: string; yPercent: number }
   { label: 'Bottom', yPercent: 84 },
 ];
 
+export const VIDEO_BG_COLOR_PRESETS: Array<{ name: string; hex: string }> = [
+  { name: 'Pure Black', hex: '#000000' },
+  { name: 'Midnight Dark', hex: '#08080D' },
+  { name: 'Charcoal', hex: '#18181B' },
+  { name: 'Royal Purple', hex: '#2E1065' },
+  { name: 'Deep Navy', hex: '#0F172A' },
+  { name: 'Crimson Dark', hex: '#450A0A' },
+  { name: 'Forest Green', hex: '#064E3B' },
+  { name: 'Crisp White', hex: '#FFFFFF' },
+];
+
 export function getCaptionPreviewStyle(
   style: CaptionStyle,
   color: string,

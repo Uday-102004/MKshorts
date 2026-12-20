@@ -53,7 +53,6 @@ import {
 } from './subtitleService.js';
 import { trackClipsSubjects } from './trackingService.js';
 import { transcribeAudioChunks } from './transcriptionService.js';
-import { downloadYouTubeVideo } from './youtubeService.js';
 
 async function runWithConcurrency<T>(
   items: T[],
@@ -115,44 +114,12 @@ export async function runShortsPipeline(
   await fs.mkdir(thumbsRoot, { recursive: true });
 
   try {
-    // Stage 1: Retrieving source video
-    let sourcePath: string;
-    let sourceTitle: string | undefined;
-
-    if (req.inputMethod === 'youtube') {
-      if (!req.youtubeUrl) {
-        throw new Error('YouTube URL is required.');
-      }
-      updateJobState(jobId, {
-        stage: 'acquiring',
-        stageLabel: 'Retrieving source video',
-        progress: 5,
-        message: 'Fetching YouTube stream in selected quality...',
-      });
-
-      const downloaded = await downloadYouTubeVideo(
-        req.youtubeUrl,
-        workDir,
-        req.quality,
-        (pct, detail) => {
-          updateJobState(jobId, {
-            stage: 'acquiring',
-            stageLabel: 'Retrieving source video',
-            progress: Math.round(5 + pct * 0.11),
-            message: `Downloading source video (${pct.toFixed(0)}%)...`,
-            detail,
-          });
-        }
-      );
-      sourcePath = downloaded.filePath;
-      sourceTitle = downloaded.title;
-    } else {
-      if (!uploadedFilePath) {
-        throw new Error('Uploaded video file could not be located.');
-      }
-      sourcePath = uploadedFilePath;
-      sourceTitle = uploadedOriginalName;
+    // Stage 1: Validating uploaded source video
+    if (!uploadedFilePath) {
+      throw new Error('Uploaded video file could not be located.');
     }
+    const sourcePath = uploadedFilePath;
+    const sourceTitle = uploadedOriginalName;
 
     // Stage 2: Analysing complete video metadata
     updateJobState(jobId, {
@@ -305,6 +272,7 @@ export async function runShortsPipeline(
     const captionsEnabled = req.captionStyle !== 'none';
     const captionColor = normalizeHexColor(req.captionColor, '#FFE600');
     const captionBgColor = normalizeHexColor(req.captionBgColor, '#11121D');
+    const videoBgColor = normalizeHexColor(req.videoBgColor, '#000000');
     const captionYPercent = Math.min(88, Math.max(12, Math.round(req.captionYPercent || 80)));
     const wordsPerLine = Math.min(8, Math.max(2, Math.round(req.captionWordsPerLine || 4)));
 
@@ -536,6 +504,7 @@ export async function runShortsPipeline(
         focalY,
         keyframes,
         resolution: targetRes,
+        videoBgColor,
         onProgress: (frac) => {
           clipFractions.set(clip.index, frac);
           emitRenderProgress();
@@ -587,6 +556,7 @@ export async function runShortsPipeline(
         captionStyle: req.captionStyle,
         captionColor,
         captionBgColor,
+        videoBgColor,
         captionFontFamily: req.captionFontFamily,
         captionFontSize: req.captionFontSize,
         captionFontWeight: req.captionFontWeight,
@@ -620,6 +590,7 @@ export async function runShortsPipeline(
         cues,
         outPath,
         outputAspect: '9:16',
+        videoBgColor,
         thumbDir,
       });
 
@@ -689,6 +660,7 @@ export async function runShortsPipeline(
         sourceH: probe.height,
         hasAudio: probe.hasAudio,
         resolution: targetRes,
+        videoBgColor,
       });
 
       const compProbe = await probeVideo(compPath);
@@ -754,6 +726,7 @@ export async function runShortsPipeline(
         captionStyle: req.captionStyle,
         captionColor,
         captionBgColor,
+        videoBgColor,
         captionFontFamily: req.captionFontFamily,
         captionFontSize: req.captionFontSize,
         captionFontWeight: req.captionFontWeight,
@@ -789,6 +762,7 @@ export async function runShortsPipeline(
         cues: compilationCues,
         outPath: compPath,
         outputAspect: '9:16',
+        videoBgColor,
         thumbDir: compThumbDir,
       });
     }
@@ -849,7 +823,7 @@ export async function runShortsPipeline(
     // Save render context so post-generation caption, framing, aspect ratio & thumbnail controls work until TTL expires
     setJobRenderContext(jobId, {
       sourcePath,
-      uploadedFilePath: req.inputMethod === 'upload' ? uploadedFilePath : undefined,
+      uploadedFilePath,
       sourceW: probe.width,
       sourceH: probe.height,
       hasAudio: probe.hasAudio,
@@ -995,6 +969,7 @@ export async function restyleShortClip(params: {
       sourceH: ctx.sourceH,
       hasAudio: ctx.hasAudio,
       resolution: targetRes,
+      videoBgColor: shortCtx.videoBgColor,
     });
   } else {
     await renderShortClip({
@@ -1010,6 +985,7 @@ export async function restyleShortClip(params: {
       focalY: shortCtx.focalY,
       keyframes: shortCtx.keyframes,
       resolution: targetRes,
+      videoBgColor: shortCtx.videoBgColor,
     });
   }
 
@@ -1161,6 +1137,7 @@ export async function reframeShortClip(params: {
       sourceH: ctx.sourceH,
       hasAudio: ctx.hasAudio,
       resolution: targetRes,
+      videoBgColor: shortCtx.videoBgColor,
     });
   } else {
     await renderShortClip({
@@ -1176,6 +1153,7 @@ export async function reframeShortClip(params: {
       focalY: nextFocalY,
       keyframes: shortCtx.keyframes,
       resolution: targetRes,
+      videoBgColor: shortCtx.videoBgColor,
     });
   }
 
@@ -1195,6 +1173,102 @@ export async function reframeShortClip(params: {
     focalY: nextFocalY,
     peopleDetected,
     framingSummary,
+    fileSizeBytes: stat.size,
+    previewUrl: `/api/jobs/${jobId}/shorts/${shortId}/preview?v=${cacheBust}`,
+    downloadUrl: `/api/jobs/${jobId}/shorts/${shortId}/download?v=${cacheBust}`,
+  }));
+}
+
+export async function recolorShortClip(params: {
+  jobId: string;
+  shortId: string;
+  videoBgColor: string;
+}): Promise<GeneratedShort> {
+  const { jobId, shortId, videoBgColor } = params;
+  const ctx = getJobRenderContext(jobId);
+  const existingShort = findShortInJob(jobId, shortId);
+  const shortCtx = ctx?.shorts.get(shortId);
+
+  if (!ctx || !shortCtx || !existingShort) {
+    throw new Error('This Short can no longer be re-colored because its session expired.');
+  }
+
+  const safeBg = normalizeHexColor(videoBgColor, '#000000');
+  shortCtx.videoBgColor = safeBg;
+
+  const targetRes = computeTargetResolution(
+    ctx.sourceW,
+    ctx.sourceH,
+    ctx.quality,
+    ctx.frameAspect,
+    shortCtx.outputAspect
+  );
+
+  const captionsEnabled = existingShort.captionStyle !== 'none' && shortCtx.cues.length > 0;
+  let assPath: string | undefined;
+  if (captionsEnabled) {
+    await fs.mkdir(ctx.workDir, { recursive: true });
+    assPath = path.join(ctx.workDir, `short_${shortCtx.index}_bgcolor_${Date.now()}.ass`);
+    await writeAssSubtitleFile({
+      outPath: assPath,
+      cues: shortCtx.cues,
+      style: existingShort.captionStyle,
+      languageCode: ctx.languageCode,
+      playResX: targetRes.width,
+      playResY: targetRes.height,
+      captionColor: existingShort.captionColor,
+      captionBgColor: existingShort.captionBgColor,
+      captionFontFamily: existingShort.captionFontFamily,
+      captionFontSize: existingShort.captionFontSize,
+      captionFontWeight: existingShort.captionFontWeight,
+      captionAnimSpeed: existingShort.captionAnimSpeed,
+      captionYPercent: existingShort.captionYPercent,
+    });
+  }
+
+  const tmpOutPath = `${shortCtx.outPath}.bgcolor.${Date.now()}.mp4`;
+  if (shortCtx.clipType === 'compilation' && shortCtx.compilationTracks) {
+    await renderCompilationClip({
+      sourcePath: ctx.sourcePath,
+      outPath: tmpOutPath,
+      workDir: ctx.workDir,
+      assPath,
+      segments: shortCtx.compilationTracks,
+      sourceW: ctx.sourceW,
+      sourceH: ctx.sourceH,
+      hasAudio: ctx.hasAudio,
+      resolution: targetRes,
+      videoBgColor: safeBg,
+    });
+  } else {
+    await renderShortClip({
+      sourcePath: ctx.sourcePath,
+      outPath: tmpOutPath,
+      assPath,
+      start: shortCtx.start,
+      end: shortCtx.end,
+      sourceW: ctx.sourceW,
+      sourceH: ctx.sourceH,
+      hasAudio: ctx.hasAudio,
+      focalX: shortCtx.focalX,
+      focalY: shortCtx.focalY,
+      keyframes: shortCtx.keyframes,
+      resolution: targetRes,
+      videoBgColor: safeBg,
+    });
+  }
+
+  await fs.rename(tmpOutPath, shortCtx.outPath);
+  if (assPath) {
+    await fs.rm(assPath, { force: true }).catch(() => {});
+  }
+
+  const stat = await fs.stat(shortCtx.outPath);
+  const cacheBust = Date.now();
+
+  return replaceShortInJobState(jobId, shortId, (s) => ({
+    ...s,
+    videoBgColor: safeBg,
     fileSizeBytes: stat.size,
     previewUrl: `/api/jobs/${jobId}/shorts/${shortId}/preview?v=${cacheBust}`,
     downloadUrl: `/api/jobs/${jobId}/shorts/${shortId}/download?v=${cacheBust}`,
@@ -1258,6 +1332,7 @@ export async function changeShortOutputAspect(params: {
       sourceH: ctx.sourceH,
       hasAudio: ctx.hasAudio,
       resolution: targetRes,
+      videoBgColor: shortCtx.videoBgColor,
     });
   } else {
     await renderShortClip({
@@ -1273,6 +1348,7 @@ export async function changeShortOutputAspect(params: {
       focalY: shortCtx.focalY,
       keyframes: shortCtx.keyframes,
       resolution: targetRes,
+      videoBgColor: shortCtx.videoBgColor,
     });
   }
 

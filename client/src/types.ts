@@ -76,7 +76,7 @@ export type CaptionStyle =
   | 'typewriter'
   | 'minimal'
   | 'none';
-export type InputMethod = 'youtube' | 'upload';
+export type InputMethod = 'upload';
 
 export type JobStage =
   | 'queued'
@@ -192,6 +192,7 @@ export interface GeneratedShort {
   captionStyle: CaptionStyle;
   captionColor?: string;
   captionBgColor?: string;
+  videoBgColor?: string;
   captionFontFamily?: string;
   captionFontSize?: number;
   captionFontWeight?: CaptionFontWeight;
@@ -239,6 +240,7 @@ export interface JobState {
 export interface VideoSettings {
   quality: VideoQuality;
   frameAspect: FrameAspectRatio;
+  videoBgColor: string;
   framingMode: FramingMode;
   manualFocalX: number;
   manualFocalY: number;
