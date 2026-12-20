@@ -565,9 +565,10 @@ app.post('/api/jobs/:id/shorts/:shortId/restyle', async (req: Request, res: Resp
 app.post('/api/jobs/:id/shorts/:shortId/aspect', async (req: Request, res: Response) => {
   const jobId = String(req.params.id);
   const shortId = String(req.params.shortId);
-  const body = req.body as { outputAspect?: FrameAspectRatio };
+  const body = req.body as { frameAspect?: FrameAspectRatio; outputAspect?: FrameAspectRatio };
+  const requested = body.frameAspect || body.outputAspect;
   const outputAspect: FrameAspectRatio =
-    body.outputAspect && VALID_ASPECTS.has(body.outputAspect) ? body.outputAspect : '9:16';
+    requested && VALID_ASPECTS.has(requested) ? requested : '9:16';
 
   try {
     const short = await changeShortOutputAspect({ jobId, shortId, outputAspect });

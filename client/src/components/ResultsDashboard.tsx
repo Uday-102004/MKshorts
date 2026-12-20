@@ -536,17 +536,8 @@ const VideoShortCard: React.FC<{
     draftWeight,
     draftFont
   );
-  const currentRatio = short.outputAspect || '9:16';
-  const containerAspectClass =
-    currentRatio === '16:9'
-      ? 'aspect-video'
-      : currentRatio === '4:3'
-        ? 'aspect-[4/3]'
-        : currentRatio === '1:1'
-          ? 'aspect-square'
-          : currentRatio === '4:5'
-            ? 'aspect-[4/5]'
-            : 'aspect-[9/16]';
+  const currentRatio = short.frameAspect || '4:5';
+  const containerAspectClass = 'aspect-[9/16]';
 
   const framingLabel =
     short.framingMode === 'face_focus'
@@ -1090,11 +1081,14 @@ const VideoShortCard: React.FC<{
             </div>
           )}
 
-          {/* Output Aspect Ratio Selector Panel */}
+          {/* Inner Video Ratio Selector (Overall output stays 9:16 Reel format) */}
           {editingRatio && (
             <div className="space-y-2.5 rounded-xl border border-emerald-500/30 bg-[#08080D] p-3">
               <p className="text-xs font-semibold text-emerald-200">
-                Render Clip in Platform Aspect Ratio
+                Video Ratio Inside 9:16 Reel Frame
+              </p>
+              <p className="text-[11px] text-slate-400">
+                Keeps the overall exported video in 9:16 Reels/Shorts format while changing the inner video crop.
               </p>
               <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
                 {OUTPUT_ASPECT_OPTIONS.map((opt) => (
@@ -1117,7 +1111,7 @@ const VideoShortCard: React.FC<{
               {savingRatio && (
                 <p className="flex items-center gap-1.5 text-xs text-emerald-300">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Rendering new aspect ratio with subject tracking...
+                  Rendering inner video ratio inside 9:16 Reel frame...
                 </p>
               )}
               {ratioErr && <p className="text-xs text-rose-300">{ratioErr}</p>}

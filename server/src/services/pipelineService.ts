@@ -589,6 +589,7 @@ export async function runShortsPipeline(
         keyframes,
         cues,
         outPath,
+        frameAspect: req.frameAspect,
         outputAspect: '9:16',
         videoBgColor,
         thumbDir,
@@ -761,6 +762,7 @@ export async function runShortsPipeline(
         compilationMoments: compilationPlan.moments,
         cues: compilationCues,
         outPath: compPath,
+        frameAspect: req.frameAspect,
         outputAspect: '9:16',
         videoBgColor,
         thumbDir: compThumbDir,
@@ -931,8 +933,8 @@ export async function restyleShortClip(params: {
     ctx.sourceW,
     ctx.sourceH,
     ctx.quality,
-    ctx.frameAspect,
-    shortCtx.outputAspect
+    shortCtx.frameAspect,
+    '9:16'
   );
 
   const captionsEnabled = captionStyle !== 'none' && shortCtx.cues.length > 0;
@@ -1036,8 +1038,8 @@ export async function reframeShortClip(params: {
     ctx.sourceW,
     ctx.sourceH,
     ctx.quality,
-    ctx.frameAspect,
-    shortCtx.outputAspect
+    shortCtx.frameAspect,
+    '9:16'
   );
 
   let nextFocalX = shortCtx.focalX;
@@ -1200,8 +1202,8 @@ export async function recolorShortClip(params: {
     ctx.sourceW,
     ctx.sourceH,
     ctx.quality,
-    ctx.frameAspect,
-    shortCtx.outputAspect
+    shortCtx.frameAspect,
+    '9:16'
   );
 
   const captionsEnabled = existingShort.captionStyle !== 'none' && shortCtx.cues.length > 0;
@@ -1289,13 +1291,15 @@ export async function changeShortOutputAspect(params: {
     throw new Error('This Short can no longer be re-rendered because its session expired.');
   }
 
-  shortCtx.outputAspect = outputAspect;
+  // Always keep overall video in 9:16 Instagram Reel / Shorts format, updating the inner video frame ratio
+  shortCtx.frameAspect = outputAspect;
+  shortCtx.outputAspect = '9:16';
   const targetRes = computeTargetResolution(
     ctx.sourceW,
     ctx.sourceH,
     ctx.quality,
-    ctx.frameAspect,
-    outputAspect
+    outputAspect,
+    '9:16'
   );
 
   const captionsEnabled = existingShort.captionStyle !== 'none' && shortCtx.cues.length > 0;
@@ -1365,7 +1369,8 @@ export async function changeShortOutputAspect(params: {
     width: targetRes.width,
     height: targetRes.height,
     resolutionLabel: targetRes.label,
-    outputAspect,
+    frameAspect: outputAspect,
+    outputAspect: '9:16',
     fileSizeBytes: stat.size,
     previewUrl: `/api/jobs/${jobId}/shorts/${shortId}/preview?v=${cacheBust}`,
     downloadUrl: `/api/jobs/${jobId}/shorts/${shortId}/download?v=${cacheBust}`,

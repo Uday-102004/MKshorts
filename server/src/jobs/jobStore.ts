@@ -39,6 +39,7 @@ export interface ShortRenderContext {
   compilationMoments?: CompilationMoment[];
   cues: CaptionCue[];
   outPath: string;
+  frameAspect: FrameAspectRatio;
   outputAspect: FrameAspectRatio;
   videoBgColor: string;
   thumbDir: string;

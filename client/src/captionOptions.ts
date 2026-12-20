@@ -49,11 +49,11 @@ export const OUTPUT_ASPECT_OPTIONS: Array<{
   label: string;
   platformHint: string;
 }> = [
-  { value: '9:16', label: '9:16', platformHint: 'Reels / YouTube Shorts (Recommended)' },
-  { value: '1:1', label: '1:1', platformHint: 'Square social posts' },
-  { value: '4:5', label: '4:5', platformHint: 'Instagram portrait feed' },
-  { value: '16:9', label: '16:9', platformHint: 'YouTube landscape' },
-  { value: '4:3', label: '4:3', platformHint: 'Classic landscape' },
+  { value: '9:16', label: '9:16', platformHint: 'Full-screen Reels / Shorts' },
+  { value: '1:1', label: '1:1', platformHint: 'Square video inside 9:16 Reel' },
+  { value: '4:5', label: '4:5', platformHint: 'Portrait video inside 9:16 Reel' },
+  { value: '16:9', label: '16:9', platformHint: 'Widescreen inside 9:16 Reel' },
+  { value: '4:3', label: '4:3', platformHint: 'Classic frame inside 9:16 Reel' },
 ];
 
 export const CAPTION_STYLES: Array<{
